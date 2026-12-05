@@ -76,6 +76,8 @@ public class MainActivity extends AppCompatActivity {
     private MqttClient mqtt;
     private String channel = "0813";
     private String myId = "and-" + UUID.randomUUID().toString().substring(0, 6);
+    private final java.util.Set<String> rcvIds = java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<String>());
+
     private final java.util.Set<String> sentIds =
             Collections.synchronizedSet(new LinkedHashSet<String>());
 
@@ -226,6 +228,7 @@ public class MainActivity extends AppCompatActivity {
                         public void connectComplete(boolean reconnect, String serverURI) {
                             try {
                                 mqtt.subscribe(chatTopic(), 1);
+                                mqtt.subscribe("dbt/msg/+", 1);
                                 postChatState((reconnect ? "已重连 · " : "已连接 · ") + chatTopic());
                             } catch (Exception e) {
                                 postChatState("订阅失败：" + e.getClass().getSimpleName());
@@ -239,6 +242,9 @@ public class MainActivity extends AppCompatActivity {
 
                         @Override
                         public void messageArrived(String topic, MqttMessage message) {
+                            if (topic != null && !topic.equals(chatTopic())) {
+                                if (!topic.endsWith("/" + channel)) return;
+                            }
                             onRemoteMessage(new String(message.getPayload()));
                         }
 
@@ -247,6 +253,7 @@ public class MainActivity extends AppCompatActivity {
                     });
                     mqtt.connect(o);
                     mqtt.subscribe(chatTopic(), 1);
+                    mqtt.subscribe("dbt/msg/+", 1);
                     postChatState("已连接 · " + chatTopic());
                 } catch (Exception e) {
                     postChatState("连接失败：" + e.getClass().getSimpleName());
@@ -279,6 +286,14 @@ public class MainActivity extends AppCompatActivity {
             String body = o.optString("d");
             long ts = o.optLong("t", System.currentTimeMillis());
             String id = o.optString("id");
+            if (!TextUtils.isEmpty(id) && rcvIds.contains(id)) return;
+            if (!TextUtils.isEmpty(id)) {
+                rcvIds.add(id);
+                if (rcvIds.size() > 300) {
+                    java.util.Iterator<String> it = rcvIds.iterator();
+                    if (it.hasNext()) { it.next(); it.remove(); }
+                }
+            }
             if (!TextUtils.isEmpty(id) && sentIds.contains(id)) {
                 ui.post(new Runnable() {
                     @Override public void run() {
@@ -343,9 +358,10 @@ public class MainActivity extends AppCompatActivity {
                     o.put("d", body);
                     o.put("t", ts);
                     o.put("id", mid);
-                    MqttMessage msg = new MqttMessage(o.toString().getBytes("UTF-8"));
-                    msg.setQos(0);
-                    mqtt.publish(chatTopic(), msg);
+                    MqttMessage mm = new MqttMessage(o.toString().getBytes("UTF-8"));
+                    mm.setQos(1);
+                    mm.setRetained(true);
+                    mqtt.publish(chatTopic(), mm);
                 } catch (Exception e) {
                     postChatState("发送失败：" + e.getClass().getSimpleName());
                 }
