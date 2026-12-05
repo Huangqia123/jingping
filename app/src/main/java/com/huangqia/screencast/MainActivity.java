@@ -200,6 +200,7 @@ public class MainActivity extends AppCompatActivity {
             channel = c;
             getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("channel", c).apply();
             connectChat();
+            renderHistory();
         }
     }
 
@@ -303,7 +304,7 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             if (TextUtils.isEmpty(body)) return;
-            store.insert("in", kind, body, ts);
+            store.insert("in", kind, body, ts, channel);
             final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts);
             ui.post(new Runnable() {
                 @Override
@@ -344,7 +345,7 @@ public class MainActivity extends AppCompatActivity {
             java.util.Iterator<String> it = sentIds.iterator();
             if (it.hasNext()) { it.next(); it.remove(); }
         }
-        store.insert("out", kind, body, ts);
+        store.insert("out", kind, body, ts, channel);
         addBubble(new ChatStore.Msg("out", kind, body, ts));
         new Thread(new Runnable() {
             @Override
@@ -371,7 +372,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderHistory() {
         chatList.removeAllViews();
-        List<ChatStore.Msg> all = store.loadAll(300);
+        List<ChatStore.Msg> all = store.loadAll(300, channel);
         for (ChatStore.Msg m : all) addBubble(m);
         scrollToBottom();
     }

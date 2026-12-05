@@ -12,7 +12,7 @@ import java.util.List;
 public class ChatStore extends SQLiteOpenHelper {
 
     private static final String DB = "chat.db";
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
 
     public ChatStore(Context ctx) {
         super(ctx, DB, null, VERSION);
@@ -20,12 +20,13 @@ public class ChatStore extends SQLiteOpenHelper {
 
     @Override
     public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE msg (_id INTEGER PRIMARY KEY AUTOINCREMENT, dir TEXT, kind TEXT, body TEXT, ts INTEGER)");
+        db.execSQL("CREATE TABLE msg (_id INTEGER PRIMARY KEY AUTOINCREMENT, ch TEXT DEFAULT '0813', dir TEXT, kind TEXT, body TEXT, ts INTEGER)");
         db.execSQL("CREATE INDEX idx_ts ON msg(ts)");
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int o, int n) {
+        try { db.execSQL("ALTER TABLE msg ADD COLUMN ch TEXT DEFAULT '0813'"); } catch (Exception ignored) {}
     }
 
     public void clear() {
@@ -36,7 +37,12 @@ public class ChatStore extends SQLiteOpenHelper {
     }
 
     public void insert(String dir, String kind, String body, long ts) {
+        insert(dir, kind, body, ts, "0813");
+    }
+
+    public void insert(String dir, String kind, String body, long ts, String ch) {
         ContentValues cv = new ContentValues();
+        cv.put("ch", ch);
         cv.put("dir", dir);
         cv.put("kind", kind);
         cv.put("body", body);
@@ -44,10 +50,11 @@ public class ChatStore extends SQLiteOpenHelper {
         getWritableDatabase().insert("msg", null, cv);
     }
 
-    public List<Msg> loadAll(int limit) {
+    public List<Msg> loadAll(int limit, String ch) {
         List<Msg> out = new ArrayList<>();
         Cursor c = getReadableDatabase().rawQuery(
-                "SELECT dir, kind, body, ts FROM msg ORDER BY ts ASC LIMIT " + limit, null);
+                "SELECT dir, kind, body, ts FROM msg WHERE ifnull(ch,'0813')=? ORDER BY ts ASC LIMIT " + limit,
+                new String[]{ch == null || ch.isEmpty() ? "0813" : ch});
         while (c.moveToNext()) {
             out.add(new Msg(c.getString(0), c.getString(1), c.getString(2), c.getLong(3)));
         }
