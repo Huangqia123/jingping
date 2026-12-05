@@ -43,6 +43,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -69,6 +71,8 @@ public class MainActivity extends AppCompatActivity {
     private MqttClient mqtt;
     private String channel = "0813";
     private String myId = "and-" + UUID.randomUUID().toString().substring(0, 6);
+    private final java.util.Set<String> sentIds =
+            Collections.synchronizedSet(new LinkedHashSet<String>());
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.CHINA);
@@ -236,6 +240,8 @@ public class MainActivity extends AppCompatActivity {
             String kind = o.optString("k");
             String body = o.optString("d");
             long ts = o.optLong("t", System.currentTimeMillis());
+            String id = o.optString("id");
+            if (!TextUtils.isEmpty(id) && sentIds.contains(id)) return;
             if (TextUtils.isEmpty(body)) return;
             store.insert("in", kind, body, ts);
             final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts);
@@ -255,6 +261,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void publish(final String kind, final String body) {
         final long ts = System.currentTimeMillis();
+        final String mid = myId + "-" + ts;
+        sentIds.add(mid);
+        if (sentIds.size() > 200) {
+            java.util.Iterator<String> it = sentIds.iterator();
+            if (it.hasNext()) { it.next(); it.remove(); }
+        }
         store.insert("out", kind, body, ts);
         addBubble(new ChatStore.Msg("out", kind, body, ts));
         new Thread(new Runnable() {
@@ -268,7 +280,7 @@ public class MainActivity extends AppCompatActivity {
                     o.put("k", kind);
                     o.put("d", body);
                     o.put("t", ts);
-                    o.put("id", myId + "-" + ts);
+                    o.put("id", mid);
                     MqttMessage msg = new MqttMessage(o.toString().getBytes("UTF-8"));
                     msg.setQos(0);
                     mqtt.publish(chatTopic(), msg);
