@@ -71,6 +71,8 @@ public class MainActivity extends AppCompatActivity {
     private TextView chatState;
 
     private ChatStore store;
+    private TextView rxLine;
+    private int rxCount = 0;
     private MqttClient mqtt;
     private String channel = "0813";
     private String myId = "and-" + UUID.randomUUID().toString().substring(0, 6);
@@ -109,12 +111,21 @@ public class MainActivity extends AppCompatActivity {
         chatScroll = findViewById(R.id.chat_scroll);
         chatInput = findViewById(R.id.chat_input);
         chatState = findViewById(R.id.chat_state);
+        rxLine = findViewById(R.id.rx);
 
         SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
         channel = sp.getString("channel", "0813");
         channelInput.setText(channel);
 
         store = new ChatStore(this);
+        findViewById(R.id.btn_refresh).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                renderHistory();
+                connectChat();
+                postChatState("已刷新 · 重连 " + chatTopic());
+            }
+        });
+
         findViewById(R.id.btn_clear).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 new AlertDialog.Builder(MainActivity.this)
@@ -214,7 +225,7 @@ public class MainActivity extends AppCompatActivity {
                         @Override
                         public void connectComplete(boolean reconnect, String serverURI) {
                             try {
-                                mqtt.subscribe(chatTopic(), 0);
+                                mqtt.subscribe(chatTopic(), 1);
                                 postChatState((reconnect ? "已重连 · " : "已连接 · ") + chatTopic());
                             } catch (Exception e) {
                                 postChatState("订阅失败：" + e.getClass().getSimpleName());
@@ -235,7 +246,7 @@ public class MainActivity extends AppCompatActivity {
                         public void deliveryComplete(IMqttDeliveryToken token) {}
                     });
                     mqtt.connect(o);
-                    mqtt.subscribe(chatTopic(), 0);
+                    mqtt.subscribe(chatTopic(), 1);
                     postChatState("已连接 · " + chatTopic());
                 } catch (Exception e) {
                     postChatState("连接失败：" + e.getClass().getSimpleName());
@@ -252,6 +263,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void onRemoteMessage(String raw) {
+        rxCount++;
+        final String stamp = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                .format(new java.util.Date());
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (rxLine != null) rxLine.setText("收到 " + rxCount + " 条 · 最后 " + stamp);
+            }
+        });
         try {
             JSONObject o = new JSONObject(raw);
             if (!"msg".equals(o.optString("s"))) return;
