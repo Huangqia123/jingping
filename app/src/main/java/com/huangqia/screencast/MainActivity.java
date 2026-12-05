@@ -266,20 +266,27 @@ public class MainActivity extends AppCompatActivity {
         rxCount++;
         final String stamp = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
                 .format(new java.util.Date());
+        final String preview = preview(raw);
         ui.post(new Runnable() {
             @Override public void run() {
-                if (rxLine != null) rxLine.setText("收到 " + rxCount + " 条 · 最后 " + stamp);
+                if (rxLine != null) rxLine.setText("收到 " + rxCount + " 条 · " + stamp + " · " + preview);
             }
         });
         try {
             JSONObject o = new JSONObject(raw);
             if (!"msg".equals(o.optString("s"))) return;
-            String from = o.optString("from");
             String kind = o.optString("k");
             String body = o.optString("d");
             long ts = o.optLong("t", System.currentTimeMillis());
             String id = o.optString("id");
-            if (!TextUtils.isEmpty(id) && sentIds.contains(id)) return;
+            if (!TextUtils.isEmpty(id) && sentIds.contains(id)) {
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (rxLine != null) rxLine.setText(rxLine.getText() + "（自身回声，已忽略）");
+                    }
+                });
+                return;
+            }
             if (TextUtils.isEmpty(body)) return;
             store.insert("in", kind, body, ts);
             final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts);
@@ -287,7 +294,24 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void run() { addBubble(m); }
             });
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            final String err = "解析失败：" + e.getClass().getSimpleName();
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (rxLine != null) rxLine.setText(err);
+                }
+            });
+        }
+    }
+
+    private String preview(String raw) {
+        try {
+            JSONObject p = new JSONObject(raw);
+            String d = p.optString("d");
+            return d.length() > 14 ? d.substring(0, 14) + "…" : d;
+        } catch (Exception e) {
+            return "非JSON:" + raw.substring(0, Math.min(20, raw.length()));
+        }
     }
 
     private void sendText() {
