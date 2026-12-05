@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="24dp"
+    android:background="#0b0d10">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="屏幕共享 · Camera Link"
+        android:textColor="#e6edf3"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="点开始后系统会弹出授权窗口，选“整个屏幕”即可"
+        android:textColor="#8b98a8"
+        android:textSize="13sp" />
+
+    <EditText
+        android:id="@+id/channel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:hint="通道号（默认 0813）"
+        android:textColor="#e6edf3"
+        android:textColorHint="#5b6674"
+        android:inputType="text"
+        android:maxLength="20" />
+
+    <Button
+        android:id="@+id/btn_start"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:text="开始共享"
+        android:textAllCaps="false" />
+
+    <TextView
+        android:id="@+id/status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="18dp"
+        android:text="待机"
+        android:textColor="#3ddc97"
+        android:textSize="13sp" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:text="帧率约 2.5 fps，宽 1024 像素，JPEG 质量 62。停止共享或退出应用立即断开。"
+        android:textColor="#4f5967"
+        android:textSize="12sp" />
+</LinearLayout>
