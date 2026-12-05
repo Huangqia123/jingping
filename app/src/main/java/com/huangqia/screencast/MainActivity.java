@@ -1,5 +1,8 @@
 package com.huangqia.screencast;
 
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -112,6 +115,22 @@ public class MainActivity extends AppCompatActivity {
         channelInput.setText(channel);
 
         store = new ChatStore(this);
+        findViewById(R.id.btn_clear).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("清空本机聊天记录？")
+                        .setMessage("只删这台手机里的 SQLite 记录，不影响对方。")
+                        .setPositiveButton("清空", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) {
+                                store.clear();
+                                renderHistory();
+                                postChatState("已清空本地记录");
+                            }
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+            }
+        });
         renderHistory();
 
         if (Build.VERSION.SDK_INT >= 33) {

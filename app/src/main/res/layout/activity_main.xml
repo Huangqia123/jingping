@@ -6,13 +6,34 @@
     android:padding="14dp"
     android:background="#0b0d10">
 
-    <TextView
-        android:layout_width="wrap_content"
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="屏幕共享 · Camera Link"
-        android:textColor="#e6edf3"
-        android:textSize="17sp"
-        android:textStyle="bold" />
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="镜屏 MirrorCast"
+            android:textColor="#e6edf3"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btn_clear"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:background="#1b2028"
+            android:text="清空记录"
+            android:textColor="#8b98a8"
+            android:textSize="12sp" />
+    </LinearLayout>
 
     <EditText
         android:id="@+id/channel"

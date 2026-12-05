@@ -28,6 +28,13 @@ public class ChatStore extends SQLiteOpenHelper {
     public void onUpgrade(SQLiteDatabase db, int o, int n) {
     }
 
+    public void clear() {
+        try {
+            getWritableDatabase().delete("msg", null, null);
+        } catch (Exception ignored) {
+        }
+    }
+
     public void insert(String dir, String kind, String body, long ts) {
         ContentValues cv = new ContentValues();
         cv.put("dir", dir);
