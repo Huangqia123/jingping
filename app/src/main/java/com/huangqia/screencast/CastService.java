@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -19,6 +20,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.util.Base64;
 import android.util.Log;
 import android.view.WindowManager;
@@ -33,6 +35,8 @@ import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class CastService extends Service {
 
@@ -42,20 +46,38 @@ public class CastService extends Service {
     public static final String EXTRA_DATA = "data";
     public static final String EXTRA_CHANNEL = "channel";
 
+    public static final AtomicInteger SENT = new AtomicInteger(0);
+    public static final AtomicLong LAST_TS = new AtomicLong(0);
+    public static volatile String LAST_ERR = "无";
+    public static volatile boolean ALIVE = false;
+
     private static final String TAG = "CastService";
     private static final String BROKER = "tcp://broker.emqx.io:1883";
     private static final String NOTIFY_CHANNEL = "cast";
+    private static final int OUT_W = 1080;
 
     private MediaProjection projection;
+    private final MediaProjection.Callback projectionCallback = new MediaProjection.Callback() {
+        @Override
+        public void onStop() {
+            LAST_ERR = "系统撤销了屏幕共享（锁屏、切权限或其它录屏抢占）";
+            Log.w(TAG, "projection stopped by system");
+            ALIVE = false;
+            stopForeground(true);
+            stopSelf();
+        }
+    };
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
     private HandlerThread worker;
     private Handler workerHandler;
     private MqttClient mqtt;
+    private PowerManager.WakeLock wakeLock;
 
     private String topic = "dbt/scr/0813";
     private long lastPublish = 0;
-    private int width, height, density;
+    private int outW, outH;
+    private Bitmap target;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -75,9 +97,17 @@ public class CastService extends Service {
 
         startForegroundWithNotification();
 
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (wakeLock == null) {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "screencast:cast");
+            wakeLock.setReferenceCounted(false);
+            wakeLock.acquire();
+        }
+
         int code = intent.getIntExtra(EXTRA_CODE, 0);
         Intent data = (Intent) intent.getParcelableExtra(EXTRA_DATA);
         if (data == null) {
+            LAST_ERR = "缺少授权令牌";
             Log.w(TAG, "no projection token");
             stopSelf();
             return START_NOT_STICKY;
@@ -86,22 +116,34 @@ public class CastService extends Service {
         MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         projection = mpm.getMediaProjection(code, data);
         if (projection == null) {
+            LAST_ERR = "系统拒绝创建投影（令牌失效或授权已用）";
             Log.w(TAG, "projection null");
             stopSelf();
             return START_NOT_STICKY;
         }
 
         WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-        width = wm.getDefaultDisplay().getWidth();
-        height = wm.getDefaultDisplay().getHeight();
-        density = getResources().getDisplayMetrics().densityDpi;
+        int screenW = wm.getDefaultDisplay().getWidth();
+        int screenH = wm.getDefaultDisplay().getHeight();
+        outW = Math.min(OUT_W, screenW);
+        outH = (int) Math.round(screenH * (outW / (double) screenW));
+        if (outH % 2 != 0) outH++;
+        target = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
 
         worker = new HandlerThread("cast-worker");
         worker.start();
         workerHandler = new Handler(worker.getLooper());
 
+        projection.registerCallback(projectionCallback, workerHandler);
+
+        ALIVE = true;
+        SENT.set(0);
+        LAST_TS.set(0);
+        LAST_ERR = "启动中";
+
         connectMqtt();
-        startCapture();
+        startCapture(screenW, screenH);
+        startWatchdog();
 
         return START_STICKY;
     }
@@ -134,26 +176,47 @@ public class CastService extends Service {
             @Override
             public void run() {
                 try {
+                    if (mqtt != null && mqtt.isConnected()) return;
                     String cid = "and_" + UUID.randomUUID().toString().substring(0, 8);
                     mqtt = new MqttClient(BROKER, cid, new MemoryPersistence());
                     MqttConnectOptions opt = new MqttConnectOptions();
                     opt.setAutomaticReconnect(true);
                     opt.setCleanSession(true);
                     opt.setConnectionTimeout(10);
-                    opt.setKeepAliveInterval(30);
+                    opt.setKeepAliveInterval(20);
                     mqtt.connect(opt);
+                    LAST_ERR = "已连接中继";
                     Log.i(TAG, "mqtt connected, topic=" + topic);
                 } catch (Exception e) {
+                    LAST_ERR = "MQTT: " + e.getClass().getSimpleName() + " " + e.getMessage();
                     Log.e(TAG, "mqtt connect failed", e);
                 }
             }
         });
     }
 
-    private void startCapture() {
-        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+    private void startWatchdog() {
+        workerHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!ALIVE) return;
+                long now = System.currentTimeMillis();
+                long last = LAST_TS.get();
+                if (last > 0 && now - last > 4000) {
+                    LAST_ERR = "超过 4 秒没有出帧";
+                }
+                if (mqtt == null || !mqtt.isConnected()) {
+                    connectMqtt();
+                }
+                workerHandler.postDelayed(this, 3000);
+            }
+        });
+    }
+
+    private void startCapture(int screenW, int screenH) {
+        imageReader = ImageReader.newInstance(screenW, screenH, PixelFormat.RGBA_8888, 2);
         virtualDisplay = projection.createVirtualDisplay(
-                "cast-vd", width, height, density,
+                "cast-vd", screenW, screenH, getResources().getDisplayMetrics().densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 imageReader.getSurface(), null, workerHandler);
 
@@ -168,7 +231,8 @@ public class CastService extends Service {
                     if (now - lastPublish < 400) return;
                     lastPublish = now;
                     publishFrame(image);
-                } catch (Exception e) {
+                } catch (Throwable e) {
+                    LAST_ERR = "取帧: " + e.getClass().getSimpleName() + " " + e.getMessage();
                     Log.w(TAG, "frame error", e);
                 } finally {
                     if (image != null) image.close();
@@ -178,30 +242,28 @@ public class CastService extends Service {
     }
 
     private void publishFrame(Image image) {
-        if (mqtt == null || !mqtt.isConnected()) return;
+        if (mqtt == null || !mqtt.isConnected()) {
+            LAST_ERR = "MQTT 未连接";
+            return;
+        }
 
         Image.Plane plane = image.getPlanes()[0];
         ByteBuffer buffer = plane.getBuffer();
         int pixelStride = plane.getPixelStride();
         int rowStride = plane.getRowStride();
-        int rowPadding = rowStride - pixelStride * width;
+        int imgW = image.getWidth();
+        int imgH = image.getHeight();
+        int rowPadding = rowStride - pixelStride * imgW;
 
-        Bitmap bmp = Bitmap.createBitmap(width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888);
-        bmp.copyPixelsFromBuffer(buffer);
-        Bitmap cropped = Bitmap.createBitmap(bmp, 0, 0, width, height);
-        bmp.recycle();
+        Bitmap padded = Bitmap.createBitmap(imgW + rowPadding / pixelStride, imgH, Bitmap.Config.ARGB_8888);
+        padded.copyPixelsFromBuffer(buffer);
 
-        int outW = width, outH = height;
-        if (width > 1024) {
-            outH = (int) (height * 1024f / width);
-            outW = 1024;
-        }
-        Bitmap scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true);
-        cropped.recycle();
+        Canvas canvas = new Canvas(target);
+        canvas.drawBitmap(padded, null, new android.graphics.Rect(0, 0, outW, outH), null);
+        padded.recycle();
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        scaled.compress(Bitmap.CompressFormat.JPEG, 62, out);
-        scaled.recycle();
+        target.compress(Bitmap.CompressFormat.JPEG, 78, out);
 
         String b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
         String payload = "{\"s\":\"frame\",\"k\":\"scr\",\"t\":" + System.currentTimeMillis()
@@ -212,12 +274,17 @@ public class CastService extends Service {
             msg.setQos(0);
             msg.setRetained(true);
             mqtt.publish(topic, msg);
-        } catch (Exception e) {
+            int n = SENT.incrementAndGet();
+            LAST_TS.set(System.currentTimeMillis());
+            if (n == 1) LAST_ERR = "首帧已发出";
+        } catch (Throwable e) {
+            LAST_ERR = "发布: " + e.getClass().getSimpleName() + " " + e.getMessage();
             Log.w(TAG, "publish failed", e);
         }
     }
 
     private void shutdown() {
+        ALIVE = false;
         try {
             if (imageReader != null) {
                 imageReader.setOnImageAvailableListener(null, null);
@@ -229,6 +296,7 @@ public class CastService extends Service {
                 virtualDisplay = null;
             }
             if (projection != null) {
+                try { projection.unregisterCallback(projectionCallback); } catch (Exception ignored) {}
                 projection.stop();
                 projection = null;
             }
@@ -240,7 +308,11 @@ public class CastService extends Service {
                 worker.quitSafely();
                 worker = null;
             }
-        } catch (Exception e) {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+                wakeLock = null;
+            }
+        } catch (Throwable e) {
             Log.w(TAG, "shutdown error", e);
         }
     }

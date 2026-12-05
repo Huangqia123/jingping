@@ -3,27 +3,91 @@ package com.huangqia.screencast;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
+import android.util.Base64;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
+import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
+import org.eclipse.paho.client.mqttv3.MqttCallbackExtended;
+import org.eclipse.paho.client.mqttv3.MqttClient;
+import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
+import org.eclipse.paho.client.mqttv3.MqttMessage;
+import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+
 public class MainActivity extends AppCompatActivity {
 
     private static final int REQ_PROJECTION = 1001;
+    private static final int REQ_IMAGE = 1003;
+    private static final String BROKER = "tcp://broker.emqx.io:1883";
+    private static final String PREF = "camlink";
+
     private MediaProjectionManager mpm;
     private EditText channelInput;
     private Button startBtn;
     private TextView status;
     private boolean running = false;
+
+    private LinearLayout chatList;
+    private ScrollView chatScroll;
+    private EditText chatInput;
+    private TextView chatState;
+
+    private ChatStore store;
+    private MqttClient mqtt;
+    private String channel = "0813";
+    private String myId = "and-" + UUID.randomUUID().toString().substring(0, 6);
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.CHINA);
+
+    private int tickCount = 0;
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            refreshStatus();
+            tickCount++;
+            if (tickCount % 12 == 0) {
+                boolean up = false;
+                try { up = (mqtt != null && mqtt.isConnected()); } catch (Exception ignored) {}
+                if (!up) connectChat();
+            }
+            ui.postDelayed(this, 800);
+        }
+    };
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -34,6 +98,17 @@ public class MainActivity extends AppCompatActivity {
         channelInput = findViewById(R.id.channel);
         startBtn = findViewById(R.id.btn_start);
         status = findViewById(R.id.status);
+        chatList = findViewById(R.id.chat_list);
+        chatScroll = findViewById(R.id.chat_scroll);
+        chatInput = findViewById(R.id.chat_input);
+        chatState = findViewById(R.id.chat_state);
+
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        channel = sp.getString("channel", "0813");
+        channelInput.setText(channel);
+
+        store = new ChatStore(this);
+        renderHistory();
 
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1002);
@@ -45,36 +120,302 @@ public class MainActivity extends AppCompatActivity {
                 if (running) {
                     stopCast();
                 } else {
+                    commitChannel();
                     startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJECTION);
                 }
             }
         });
 
-        status.setText("待机 · 通道 " + currentChannel());
+        findViewById(R.id.btn_battery).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    i.setData(Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                } catch (Exception e) {
+                    chatState.setText("该机型无此入口");
+                }
+            }
+        });
+
+        findViewById(R.id.btn_send).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { sendText(); }
+        });
+
+        findViewById(R.id.btn_img).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.setType("image/*");
+                startActivityForResult(i, REQ_IMAGE);
+            }
+        });
+
+        connectChat();
+        ui.post(tick);
     }
+
+    private void commitChannel() {
+        String c = channelInput.getText().toString().trim();
+        if (TextUtils.isEmpty(c)) c = "0813";
+        if (!c.equals(channel)) {
+            channel = c;
+            getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("channel", c).apply();
+            connectChat();
+        }
+    }
+
+    /* ---------- 聊天 ---------- */
+
+    private String chatTopic() { return "dbt/msg/" + channel; }
+
+    private void connectChat() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (mqtt != null && mqtt.isConnected()) {
+                        mqtt.disconnect();
+                        mqtt = null;
+                    }
+                    mqtt = new MqttClient(BROKER, "andc_" + UUID.randomUUID().toString().substring(0, 8),
+                            new MemoryPersistence());
+                    MqttConnectOptions o = new MqttConnectOptions();
+                    o.setCleanSession(true);
+                    o.setAutomaticReconnect(true);
+                    o.setConnectionTimeout(10);
+                    o.setKeepAliveInterval(20);
+                    mqtt.setCallback(new MqttCallbackExtended() {
+                        @Override
+                        public void connectComplete(boolean reconnect, String serverURI) {
+                            try {
+                                mqtt.subscribe(chatTopic(), 0);
+                                postChatState((reconnect ? "已重连 · " : "已连接 · ") + chatTopic());
+                            } catch (Exception e) {
+                                postChatState("订阅失败：" + e.getClass().getSimpleName());
+                            }
+                        }
+
+                        @Override
+                        public void connectionLost(Throwable cause) {
+                            postChatState("中继断开，自动重连…");
+                        }
+
+                        @Override
+                        public void messageArrived(String topic, MqttMessage message) {
+                            onRemoteMessage(new String(message.getPayload()));
+                        }
+
+                        @Override
+                        public void deliveryComplete(IMqttDeliveryToken token) {}
+                    });
+                    mqtt.connect(o);
+                    mqtt.subscribe(chatTopic(), 0);
+                    postChatState("已连接 · " + chatTopic());
+                } catch (Exception e) {
+                    postChatState("连接失败：" + e.getClass().getSimpleName());
+                }
+            }
+        }).start();
+    }
+
+    private void postChatState(final String s) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() { chatState.setText(s); }
+        });
+    }
+
+    private void onRemoteMessage(String raw) {
+        try {
+            JSONObject o = new JSONObject(raw);
+            if (!"msg".equals(o.optString("s"))) return;
+            String from = o.optString("from");
+            String kind = o.optString("k");
+            String body = o.optString("d");
+            long ts = o.optLong("t", System.currentTimeMillis());
+            if (TextUtils.isEmpty(body)) return;
+            store.insert("in", kind, body, ts);
+            final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts);
+            ui.post(new Runnable() {
+                @Override
+                public void run() { addBubble(m); }
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private void sendText() {
+        String v = chatInput.getText().toString().trim();
+        if (TextUtils.isEmpty(v)) return;
+        publish("text", v);
+        chatInput.setText("");
+    }
+
+    private void publish(final String kind, final String body) {
+        final long ts = System.currentTimeMillis();
+        store.insert("out", kind, body, ts);
+        addBubble(new ChatStore.Msg("out", kind, body, ts));
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (mqtt == null || !mqtt.isConnected()) connectChat();
+                    JSONObject o = new JSONObject();
+                    o.put("s", "msg");
+                    o.put("from", "sender");
+                    o.put("k", kind);
+                    o.put("d", body);
+                    o.put("t", ts);
+                    o.put("id", myId + "-" + ts);
+                    MqttMessage msg = new MqttMessage(o.toString().getBytes("UTF-8"));
+                    msg.setQos(0);
+                    mqtt.publish(chatTopic(), msg);
+                } catch (Exception e) {
+                    postChatState("发送失败：" + e.getClass().getSimpleName());
+                }
+            }
+        }).start();
+    }
+
+    private void renderHistory() {
+        chatList.removeAllViews();
+        List<ChatStore.Msg> all = store.loadAll(300);
+        for (ChatStore.Msg m : all) addBubble(m);
+        scrollToBottom();
+    }
+
+    private void addBubble(ChatStore.Msg m) {
+        boolean mine = "out".equals(m.dir);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.setGravity(mine ? Gravity.END : Gravity.START);
+        row.setPadding(0, 4, 0, 4);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(22, 14, 22, 10);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(22f);
+        bg.setColor(mine ? Color.parseColor("#1d6fff") : Color.parseColor("#1a2029"));
+        box.setBackground(bg);
+
+        if ("img".equals(m.kind)) {
+            try {
+                String b64 = m.body.contains(",") ? m.body.split(",", 2)[1] : m.body;
+                byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                if (bmp != null) {
+                    ImageView iv = new ImageView(this);
+                    int w = dp(200);
+                    int h = (int) (w * (bmp.getHeight() / (float) bmp.getWidth()));
+                    iv.setLayoutParams(new LinearLayout.LayoutParams(w, h));
+                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    iv.setImageBitmap(bmp);
+                    box.addView(iv);
+                }
+            } catch (Exception e) {
+                TextView t = new TextView(this);
+                t.setText("[图片解析失败]");
+                t.setTextColor(Color.WHITE);
+                box.addView(t);
+            }
+        } else {
+            TextView t = new TextView(this);
+            t.setText(m.body);
+            t.setTextColor(Color.WHITE);
+            t.setTextSize(13.5f);
+            box.addView(t);
+        }
+
+        TextView meta = new TextView(this);
+        meta.setText(fmt.format(new Date(m.ts)) + (mine ? " · 我" : " · 对方"));
+        meta.setTextColor(mine ? Color.parseColor("#CFE0FF") : Color.parseColor("#8b98a8"));
+        meta.setTextSize(10f);
+        meta.setGravity(mine ? Gravity.END : Gravity.START);
+        box.addView(meta);
+
+        row.addView(box);
+        chatList.addView(row);
+        scrollToBottom();
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
+    private void scrollToBottom() {
+        chatScroll.post(new Runnable() {
+            @Override
+            public void run() { chatScroll.fullScroll(View.FOCUS_DOWN); }
+        });
+    }
+
+    /* ---------- 状态 ---------- */
 
     private String currentChannel() {
         String c = channelInput.getText().toString().trim();
         return TextUtils.isEmpty(c) ? "0813" : c;
     }
 
+    private void refreshStatus() {
+        if (!running) return;
+        if (!CastService.ALIVE) {
+            running = false;
+            startBtn.setText("开始共享");
+            status.setText("已断开 · " + CastService.LAST_ERR);
+            return;
+        }
+        long last = CastService.LAST_TS.get();
+        String lastStr = last == 0 ? "尚未出帧" : fmt.format(new Date(last));
+        status.setText("共享中 · 已发 " + CastService.SENT.get() + " 帧 · 最后 " + lastStr
+                + "\n状态: " + CastService.LAST_ERR);
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PROJECTION) return;
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            status.setText("你取消了屏幕共享授权");
+
+        if (requestCode == REQ_PROJECTION) {
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                status.setText("你取消了屏幕共享授权");
+                return;
+            }
+            Intent svc = new Intent(this, CastService.class);
+            svc.setAction(CastService.ACTION_START);
+            svc.putExtra(CastService.EXTRA_CODE, resultCode);
+            svc.putExtra(CastService.EXTRA_DATA, data);
+            svc.putExtra(CastService.EXTRA_CHANNEL, currentChannel());
+            ContextCompat.startForegroundService(this, svc);
+            running = true;
+            startBtn.setText("停止共享");
+            status.setText("启动中 · 通道 " + currentChannel());
             return;
         }
-        Intent svc = new Intent(this, CastService.class);
-        svc.setAction(CastService.ACTION_START);
-        svc.putExtra(CastService.EXTRA_CODE, resultCode);
-        svc.putExtra(CastService.EXTRA_DATA, data);
-        svc.putExtra(CastService.EXTRA_CHANNEL, currentChannel());
-        ContextCompat.startForegroundService(this, svc);
-        running = true;
-        startBtn.setText("停止共享");
-        status.setText("共享中 · 通道 " + currentChannel());
+
+        if (requestCode == REQ_IMAGE && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+            try {
+                InputStream in = getContentResolver().openInputStream(data.getData());
+                Bitmap src = BitmapFactory.decodeStream(in);
+                if (in != null) in.close();
+                if (src == null) return;
+                int w = src.getWidth(), h = src.getHeight(), maxW = 720;
+                if (w > maxW) {
+                    h = (int) (h * (maxW / (float) w));
+                    w = maxW;
+                }
+                Bitmap scaled = Bitmap.createScaledBitmap(src, w, h, true);
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                scaled.compress(Bitmap.CompressFormat.JPEG, 62, out);
+                String b64 = "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                publish("img", b64);
+            } catch (Exception e) {
+                chatState.setText("图片读取失败");
+            }
+        }
     }
 
     private void stopCast() {
@@ -84,5 +425,11 @@ public class MainActivity extends AppCompatActivity {
         running = false;
         startBtn.setText("开始共享");
         status.setText("已停止 · 通道 " + currentChannel());
+    }
+
+    @Override
+    protected void onDestroy() {
+        ui.removeCallbacks(tick);
+        super.onDestroy();
     }
 }
