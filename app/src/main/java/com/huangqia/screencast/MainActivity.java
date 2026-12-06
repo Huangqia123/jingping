@@ -186,6 +186,24 @@ public class MainActivity extends AppCompatActivity {
         channel = saved;
         channelInput.setText(channel);
 
+        channelInput.addTextChangedListener(new android.text.TextWatcher() {
+            private android.os.Handler h = new android.os.Handler(ui.getLooper());
+            private Runnable r;
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(android.text.Editable e) {
+                if (r != null) h.removeCallbacks(r);
+                r = new Runnable() { @Override public void run() { commitChannel(); } };
+                h.postDelayed(r, 700);
+            }
+        });
+        channelInput.setOnEditorActionListener(new android.widget.TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(android.widget.TextView v, int id, android.view.KeyEvent ev) {
+                commitChannel();
+                return true;
+            }
+        });
+
         store = new ChatStore(this);
 
         avatar = findViewById(R.id.avatar);
