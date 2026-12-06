@@ -921,11 +921,60 @@ public class MainActivity extends AppCompatActivity {
         }).start();
     }
 
+    private int renderToken = 0;
+
+    /** 按目标像素降采样解码，绝不把原图整张读进内存（ANR 主因） */
+    private Bitmap decodeB64(String dataUrl, int targetPx) {
+        if (dataUrl == null || dataUrl.length() < 10) return null;
+        try {
+            String b64 = dataUrl.contains(",") ? dataUrl.split(",", 2)[1] : dataUrl;
+            byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, o);
+            if (o.outWidth <= 0) return null;
+            int ss = 1;
+            while ((o.outWidth / ss) > targetPx * 2) ss *= 2;
+            BitmapFactory.Options o2 = new BitmapFactory.Options();
+            o2.inSampleSize = ss;
+            o2.inPreferredConfig = Bitmap.Config.RGB_565;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, o2);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
     private void renderHistory() {
+        final int token = ++renderToken;
         chatList.removeAllViews();
-        List<ChatStore.Msg> all = store.loadAll(300, channel);
-        for (ChatStore.Msg m : all) addBubble(m);
-        scrollToBottom();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                List<ChatStore.Msg> all = store.loadAll(80, channel);
+                final List<ChatStore.Msg> copy = all;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (token != renderToken) return;
+                        addChunk(copy, 0, token);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** 一条一条来，每批几行就让出主线程，避免一次性堆几十张图 */
+    private void addChunk(final List<ChatStore.Msg> all, final int from, final int token) {
+        if (token != renderToken) return;
+        int end = Math.min(all.size(), from + 5);
+        for (int i = from; i < end; i++) {
+            try { addBubble(all.get(i)); } catch (Throwable ignored) {}
+        }
+        if (end < all.size()) {
+            ui.postDelayed(new Runnable() {
+                @Override public void run() { addChunk(all, end, token); }
+            }, 30);
+        } else {
+            scrollToBottom();
+        }
     }
 
     private void addBubble(ChatStore.Msg m) {
@@ -946,13 +995,7 @@ public class MainActivity extends AppCompatActivity {
         nameTag.setGravity(mine ? Gravity.END : Gravity.START);
         nameTag.setPadding(6, 2, 6, 2);
 
-        Bitmap avBm = null;
-        try {
-            if (m.av != null && m.av.contains(",")) {
-                byte[] bytes = Base64.decode(m.av.split(",", 2)[1], Base64.DEFAULT);
-                avBm = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-            }
-        } catch (Exception ignored) {}
+        Bitmap avBm = decodeB64(m.av, dp(30));
         if (avBm == null) avBm = letterAvatar(who);
 
         ImageView avView = new ImageView(this);
@@ -976,9 +1019,8 @@ public class MainActivity extends AppCompatActivity {
 
         if ("img".equals(m.kind)) {
             try {
-                String b64 = m.body.contains(",") ? m.body.split(",", 2)[1] : m.body;
-                byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
-                Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                final String full64 = m.body;
+                Bitmap bmp = decodeB64(full64, dp(200));
                 if (bmp != null) {
                     ImageView iv = new ImageView(this);
                     int w = dp(200);
@@ -986,9 +1028,10 @@ public class MainActivity extends AppCompatActivity {
                     iv.setLayoutParams(new LinearLayout.LayoutParams(w, h));
                     iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
                     iv.setImageBitmap(bmp);
-                    final Bitmap full = bmp;
                     iv.setOnClickListener(new View.OnClickListener() {
-                        @Override public void onClick(View v) { showImagePreview(full); }
+                        @Override public void onClick(View v) {
+                            showImagePreview64(full64);
+                        }
                     });
                     box.addView(iv);
                 }
@@ -1059,6 +1102,31 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception ignored) {}
         }
         return null;
+    }
+
+    private void showImagePreview64(final String b64) {
+        final android.app.Dialog wait = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        FrameLayout f = new FrameLayout(this);
+        f.setBackgroundColor(Color.BLACK);
+        TextView t = new TextView(this);
+        t.setText("加载中…");
+        t.setTextColor(0xFF888888);
+        t.setGravity(Gravity.CENTER);
+        f.addView(t, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        wait.setContentView(f);
+        wait.show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final Bitmap bm = decodeB64(b64, dp(900));
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        try { wait.dismiss(); } catch (Throwable ignored) {}
+                        if (bm != null) try { showImagePreview(bm); } catch (Throwable ignored) {}
+                    }
+                });
+            }
+        }).start();
     }
 
     /** 全屏看图：黑色底 + 返回箭头 + 双指缩放/拖动，返回键也能退 */
