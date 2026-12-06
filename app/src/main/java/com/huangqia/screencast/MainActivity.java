@@ -56,6 +56,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final int REQ_PROJECTION = 1001;
     private static final int REQ_IMAGE = 1003;
+    private static final int REQ_AVATAR = 1004;
     private static final String BROKER = "tcp://broker.emqx.io:1883";
     private static final String PREF = "camlink";
 
@@ -73,6 +74,10 @@ public class MainActivity extends AppCompatActivity {
     private ChatStore store;
     private TextView rxLine;
     private int rxCount = 0;
+    private ImageView avatar;
+    private TextView nickTv;
+    private String myName = "豆包";
+    private String avatarFile = "";
     private MqttClient mqtt;
     private String channel = "0813";
     private String myId = "and-" + UUID.randomUUID().toString().substring(0, 6);
@@ -129,6 +134,13 @@ public class MainActivity extends AppCompatActivity {
         channelInput.setText(channel);
 
         store = new ChatStore(this);
+
+        avatar = findViewById(R.id.avatar);
+        nickTv = findViewById(R.id.nickname);
+        loadProfile();
+        findViewById(R.id.edit_profile).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { editProfile(); }
+        });
         findViewById(R.id.btn_refresh).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 renderHistory();
@@ -212,6 +224,63 @@ public class MainActivity extends AppCompatActivity {
                 ui.postDelayed(this, 6000);
             }
         }, 6000);
+    }
+
+    private void loadProfile() {
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        myName = sp.getString("nick", "豆包");
+        avatarFile = sp.getString("avatar", "");
+        nickTv.setText(myName);
+        showAvatar();
+    }
+
+    private void showAvatar() {
+        try {
+            if (!avatarFile.isEmpty() && new java.io.File(avatarFile).exists()) {
+                Bitmap bm = BitmapFactory.decodeFile(avatarFile);
+                avatar.setImageBitmap(bm);
+            } else {
+                avatar.setImageResource(android.R.drawable.sym_def_app_icon);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void editProfile() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(36, 24, 36, 0);
+        final EditText et = new EditText(this);
+        et.setHint("昵称");
+        et.setText(myName);
+        box.addView(et);
+        TextView pick = new TextView(this);
+        pick.setText("选择头像");
+        pick.setPadding(0, 22, 0, 10);
+        pick.setTextColor(Color.parseColor("#1d6fff"));
+        pick.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.setType("image/*");
+                startActivityForResult(i, REQ_AVATAR);
+            }
+        });
+        box.addView(pick);
+
+        new AlertDialog.Builder(this)
+                .setTitle("本地账号")
+                .setView(box)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String n = et.getText().toString().trim();
+                        if (n.isEmpty()) n = "豆包";
+                        myName = n;
+                        nickTv.setText(n);
+                        getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("nick", n).apply();
+                        renderHistory();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private String newChannel() {
@@ -374,8 +443,9 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             if (TextUtils.isEmpty(body)) return;
-            store.insert("in", kind, body, ts, channel);
-            final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts);
+            String who = o.optString("n", "对方");
+            store.insert("in", kind, body, ts, channel, who);
+            final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts, who);
             ui.post(new Runnable() {
                 @Override
                 public void run() { addBubble(m); }
@@ -429,6 +499,7 @@ public class MainActivity extends AppCompatActivity {
                     o.put("d", body);
                     o.put("t", ts);
                     o.put("id", mid);
+                    o.put("n", myName);
                     MqttMessage mm = new MqttMessage(o.toString().getBytes("UTF-8"));
                     mm.setQos(1);
                     mm.setRetained(true);
@@ -493,7 +564,8 @@ public class MainActivity extends AppCompatActivity {
         }
 
         TextView meta = new TextView(this);
-        meta.setText(fmt.format(new Date(m.ts)) + (mine ? " · 我" : " · 对方"));
+        String who = (m.who == null || m.who.isEmpty()) ? (mine ? myName : "对方") : m.who;
+        meta.setText(who + " · " + fmt.format(new Date(m.ts)));
         meta.setTextColor(mine ? Color.parseColor("#CFE0FF") : Color.parseColor("#8b98a8"));
         meta.setTextSize(10f);
         meta.setGravity(mine ? Gravity.END : Gravity.START);
@@ -554,6 +626,23 @@ public class MainActivity extends AppCompatActivity {
             running = true;
             startBtn.setText("停止共享");
             status.setText("启动中 · 通道 " + currentChannel());
+            return;
+        }
+
+        if (requestCode == REQ_AVATAR && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+            try {
+                java.io.InputStream in = getContentResolver().openInputStream(data.getData());
+                java.io.File f = new java.io.File(getFilesDir(), "avatar.jpg");
+                java.io.FileOutputStream out = new java.io.FileOutputStream(f);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                out.close();
+                in.close();
+                avatarFile = f.getAbsolutePath();
+                getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("avatar", avatarFile).apply();
+                showAvatar();
+            } catch (Exception ignored) {}
             return;
         }
 
