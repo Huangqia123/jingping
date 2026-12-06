@@ -23,6 +23,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -49,7 +50,9 @@ import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -90,6 +93,8 @@ public class MainActivity extends AppCompatActivity {
     private String avatarFile = "";
     private MqttClient mqtt;
     private String channel = "0813";
+    private String roomPwd = "";
+    private boolean roomPublic = false;
     private String myId = "and-" + UUID.randomUUID().toString().substring(0, 6);
     private final java.util.Set<String> rcvIds = java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<String>());
 
@@ -185,6 +190,15 @@ public class MainActivity extends AppCompatActivity {
         }
         channel = saved;
         channelInput.setText(channel);
+        roomPwd = sp.getString("room_pwd", "");
+        roomPublic = sp.getBoolean("room_pub", false);
+
+        findViewById(R.id.btn_room).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showRoomSettings(); }
+        });
+        findViewById(R.id.btn_plaza).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showPlaza(); }
+        });
 
         channelInput.addTextChangedListener(new android.text.TextWatcher() {
             private android.os.Handler h = new android.os.Handler(ui.getLooper());
@@ -694,7 +708,7 @@ public class MainActivity extends AppCompatActivity {
 
     /* ---------- 聊天 ---------- */
 
-    private String chatTopic() { return "dbt/msg/" + channel; }
+    private String chatTopic() { return "dbt/msg/" + roomKey(); }
 
     private void connectChat() {
         new Thread(new Runnable() {
@@ -732,7 +746,7 @@ public class MainActivity extends AppCompatActivity {
                         @Override
                         public void messageArrived(String topic, MqttMessage message) {
                             if (topic != null && !topic.equals(chatTopic())) {
-                                if (!topic.endsWith("/" + channel)) return;
+                                if (!topic.endsWith("/" + roomKey())) return;
                             }
                             onRemoteMessage(new String(message.getPayload()));
                         }
@@ -744,6 +758,7 @@ public class MainActivity extends AppCompatActivity {
                     mqtt.subscribe(chatTopic(), 1);
                     mqtt.subscribe("dbt/msg/+", 1);
                     postChatState("已连接 · " + chatTopic());
+                    ui.post(new Runnable() { @Override public void run() { publishPresence(); } });
                 } catch (Exception e) {
                     postChatState("连接失败：" + e.getClass().getSimpleName());
                 }
@@ -1139,6 +1154,219 @@ public class MainActivity extends AppCompatActivity {
 
     /* ---------- 状态 ---------- */
 
+    /* ---------- 房间口令 / 公开广场 ---------- */
+
+    private static String fnv6(String pwd) {
+        int h = 0x811c9dc5;
+        for (int i = 0; i < pwd.length(); i++) {
+            h ^= (pwd.charAt(i) & 0xff);
+            h *= 0x01000193;
+        }
+        String hex = Integer.toHexString(h);
+        while (hex.length() < 8) hex = "0" + hex;
+        return hex.substring(hex.length() - 8);
+    }
+
+    /** 实际对外的房间键：房间号 + 口令盐，没口令就是房间号本身 */
+    private String roomKey() {
+        String c = currentChannel().trim().toLowerCase();
+        return TextUtils.isEmpty(roomPwd) ? c : c + "-" + fnv6(roomPwd);
+    }
+
+    private String presenceTopic() {
+        return "dbt/pub/list/" + roomKey();
+    }
+
+    /** 公开就挂到广场（retained），设了口令或取消公开就从广场摘掉 */
+    private void publishPresence() {
+        if (mqtt == null || !mqtt.isConnected()) return;
+        try {
+            String t = presenceTopic();
+            if (roomPublic && TextUtils.isEmpty(roomPwd)) {
+                org.json.JSONObject j = new org.json.JSONObject();
+                j.put("s", "pub");
+                j.put("ch", roomKey());
+                j.put("n", TextUtils.isEmpty(myName) ? "匿名房主" : myName);
+                j.put("t", System.currentTimeMillis());
+                MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
+                m.setRetained(true);
+                mqtt.publish(t, m);
+            } else {
+                MqttMessage m = new MqttMessage(new byte[0]);
+                m.setRetained(true);
+                mqtt.publish(t, m);
+                if (!TextUtils.isEmpty(roomPwd)) {
+                    // 设了口令的房间，哪怕之前挂过，也要摘掉
+                    MqttMessage m2 = new MqttMessage(new byte[0]);
+                    m2.setRetained(true);
+                    mqtt.publish("dbt/pub/list/" + currentChannel().trim().toLowerCase(), m2);
+                }
+            }
+        } catch (Exception e) {
+            chatState.setText("广场登记失败：" + e.getClass().getSimpleName());
+        }
+    }
+
+    private void showRoomSettings() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(12), dp(16), dp(4));
+
+        TextView t1 = new TextView(this);
+        t1.setText("房间口令（留空＝任何人可进）");
+        t1.setTextSize(12);
+        box.addView(t1);
+
+        final EditText pwd = new EditText(this);
+        pwd.setHint("例如 1234");
+        pwd.setSingleLine(true);
+        pwd.setText(roomPwd);
+        box.addView(pwd);
+
+        final CheckBox pub = new CheckBox(this);
+        pub.setText("公开到广场（设了口令会自动下架）");
+        pub.setTextSize(12);
+        pub.setChecked(roomPublic && TextUtils.isEmpty(roomPwd));
+        box.addView(pub);
+
+        TextView note = new TextView(this);
+        note.setTextSize(11);
+        note.setText("口令会参与房间地址计算，对方必须填一致的口令才能连上、也才看得见画面。");
+        note.setTextColor(0xFF8B98A8);
+        box.addView(note);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("房间设置")
+                .setView(box)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String p = pwd.getText().toString().trim();
+                        roomPwd = p;
+                        roomPublic = pub.isChecked() && p.isEmpty();
+                        getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                                .putString("room_pwd", roomPwd)
+                                .putBoolean("room_pub", roomPublic).apply();
+                        connectChat();
+                        publishPresence();
+                        chatState.setText("房间设置已保存 · " + roomKey());
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showPlaza() {
+        final AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("公开广场")
+                .setMessage("正在拉取房间…")
+                .setNegativeButton("关闭", null)
+                .create();
+        dlg.show();
+
+        final java.util.List<String[]> rooms = java.util.Collections.synchronizedList(new java.util.ArrayList<String[]>());
+        final Set<String> seen = new HashSet<String>();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                MqttClient pc = null;
+                try {
+                    pc = new MqttClient(BROKER, "plz" + UUID.randomUUID().toString().substring(0, 8),
+                            new MemoryPersistence());
+                    MqttConnectOptions o = new MqttConnectOptions();
+                    o.setCleanSession(true);
+                    o.setConnectionTimeout(10);
+                    pc.setCallback(new MqttCallbackExtended() {
+                        @Override public void connectComplete(boolean r, String s) {}
+                        @Override public void connectionLost(Throwable c) {}
+                        @Override public void deliveryComplete(IMqttDeliveryToken t) {}
+                        @Override public void messageArrived(String topic, MqttMessage m) {
+                            try {
+                                if (m.getPayload() == null || m.getPayload().length == 0) return;
+                                org.json.JSONObject j = new org.json.JSONObject(new String(m.getPayload(), "UTF-8"));
+                                String ch = j.optString("ch", "");
+                                if (TextUtils.isEmpty(ch) || !seen.add(ch)) return;
+                                rooms.add(new String[]{ch, j.optString("n", "匿名房主")});
+                            } catch (Exception ignore) {}
+                        }
+                    });
+                    pc.connect(o);
+                    pc.subscribe("dbt/pub/list/+", 1);
+                    Thread.sleep(4000);
+                } catch (Exception e) {
+                    ui.post(new Runnable() { @Override public void run() {
+                        if (dlg.isShowing()) dlg.setMessage("拉取失败，检查网络");
+                    }});
+                } finally {
+                    if (pc != null) { try { pc.disconnect(); } catch (Exception ignore) {} }
+                }
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (!dlg.isShowing()) return;
+                        if (rooms.isEmpty()) {
+                            dlg.setMessage("现在还没有人把房间公开出来。");
+                            return;
+                        }
+                        String[] items = new String[rooms.size()];
+                        for (int i = 0; i < rooms.size(); i++) {
+                            items[i] = rooms.get(i)[0] + "   · " + rooms.get(i)[1];
+                        }
+                        dlg.dismiss();
+                        new AlertDialog.Builder(MainActivity.this,
+                                android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                .setTitle("公开广场 · " + items.length + " 个房间")
+                                .setItems(items, new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface dd, int which) {
+                                        enterRoom(rooms.get(which)[0]);
+                                    }
+                                })
+                                .setNegativeButton("关闭", null)
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void enterRoom(final String key) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(12), dp(16), dp(4));
+
+        final EditText pwd = new EditText(this);
+        pwd.setHint("房间口令（房主没设就留空）");
+        pwd.setSingleLine(true);
+        box.addView(pwd);
+
+        TextView note = new TextView(this);
+        note.setTextSize(11);
+        note.setTextColor(0xFF8B98A8);
+        note.setText("房间号：" + key);
+        box.addView(note);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("进入房间")
+                .setView(box)
+                .setPositiveButton("进入", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String p = pwd.getText().toString().trim();
+                        roomPwd = p;
+                        roomPublic = false;
+                        pwdInputSet(key);
+                        getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                                .putString("room_pwd", p).putBoolean("room_pub", false).apply();
+                        connectChat();
+                        chatState.setText("已进入 · " + roomKey());
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void pwdInputSet(String key) {
+        // 广场里给出的可能是已经带盐的房间键，口令留空就原样进入
+        channelInput.setText(key.contains("-") ? key.substring(0, key.lastIndexOf('-')) : key);
+        channel = channelInput.getText().toString();
+    }
+
     private String currentChannel() {
         String c = channelInput.getText().toString().trim();
         return TextUtils.isEmpty(c) ? channel : c;
@@ -1171,11 +1399,11 @@ public class MainActivity extends AppCompatActivity {
             svc.setAction(CastService.ACTION_START);
             svc.putExtra(CastService.EXTRA_CODE, resultCode);
             svc.putExtra(CastService.EXTRA_DATA, data);
-            svc.putExtra(CastService.EXTRA_CHANNEL, currentChannel());
+            svc.putExtra(CastService.EXTRA_CHANNEL, roomKey());
             ContextCompat.startForegroundService(this, svc);
             running = true;
             startBtn.setText("停止共享");
-            status.setText("启动中 · 通道 " + currentChannel());
+            status.setText("启动中 · 通道 " + roomKey());
             return;
         }
 
@@ -1225,7 +1453,7 @@ public class MainActivity extends AppCompatActivity {
         startService(svc);
         running = false;
         startBtn.setText("开始共享");
-        status.setText("已停止 · 通道 " + currentChannel());
+        status.setText("已停止 · 通道 " + roomKey());
     }
 
     @Override

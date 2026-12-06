@@ -31,6 +31,16 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
 .send button{background:var(--blue);border:0;color:#fff;border-radius:9px;padding:11px 18px;font-size:13px;cursor:pointer}
 .send .pic{background:#1b2028;color:var(--dim)}
 .hint{font-size:11px;color:var(--dim);margin-top:12px;line-height:1.8}
+.plaza{margin:12px 0 0;border:1px solid var(--line);border-radius:12px;overflow:hidden;display:none}
+.plaza .hd{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#12161c;font-size:12px;color:var(--dim)}
+.plaza .hd b{color:var(--txt);font-size:13px;flex:1}
+.plaza .hd span{cursor:pointer}
+.plaza .it{display:flex;align-items:center;gap:10px;padding:11px 12px;border-top:1px solid var(--line);cursor:pointer}
+.plaza .it:active{background:#161b23}
+.plaza .it .nm{flex:1;font-size:13px}
+.plaza .it .ch{font-size:11px;color:var(--dim);font-family:ui-monospace,Menlo,monospace}
+.plaza .lock{font-size:11px;color:#e5c07b;border:1px solid #3a3320;border-radius:6px;padding:1px 5px}
+.plaza .empty{padding:14px 12px;font-size:12px;color:var(--dim)}
 </style>
 </head>
 <body>
@@ -44,7 +54,15 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
   <div class="bar">
     <input id="ch" placeholder="通道号（手机 App 顶部那串随机字符）" autocomplete="off" />
     <input id="nick" placeholder="你的昵称" autocomplete="off" style="max-width:110px" />
+  </div>
+  <div class="bar">
+    <input id="pwd" placeholder="房间口令（房主没设就留空）" autocomplete="off" />
     <button id="go">连接</button>
+    <button id="plazaBtn" style="background:#1b2028;color:#3ddc97">广场</button>
+  </div>
+  <div class="plaza" id="plaza">
+    <div class="hd"><b>公开广场</b><span id="plazaClose">收起</span></div>
+    <div id="plazaList"><div class="empty">正在拉取房间…</div></div>
   </div>
   <div class="state" id="state">未连接</div>
 
@@ -108,6 +126,22 @@ function handle(raw){
   $('state').textContent = '已连接 · dbt/msg/' + ch + ' · 收到 ' + seen.size + ' 条';
 }
 
+function fnv8(str){
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i) & 0xff;
+    h = (h >>> 0) * 0x01000193 % 4294967296;
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+/* 房间键 = 房间号 + 口令盐（与 App 端一致），没口令就是房间号本身 */
+function roomKey(){
+  const base = ($('ch').value || '').trim().toLowerCase();
+  const p = ($('pwd').value || '').trim();
+  return p ? base + '-' + fnv8(p) : base;
+}
+
 function nick(){ return ($('nick').value || '').trim() || '网页访客'; }
 
 function publish(kind, body){
@@ -137,8 +171,8 @@ function startPoll(){
 }
 
 function connect(){
-  ch = $('ch').value.trim();
-  if (!ch) { $('state').textContent = '先填通道号'; return; }
+  ch = roomKey();
+  if (!$('ch').value.trim()) { $('state').textContent = '先填房间号'; return; }
   if (client) { try { client.end(true); } catch(e){} }
   $('go').disabled = true;
   $('state').textContent = '连接中…';
@@ -160,6 +194,49 @@ function connect(){
 }
 
 $('go').onclick = connect;
+$('plazaBtn').onclick = showPlaza;
+$('plazaClose').onclick = () => { $('plaza').style.display = 'none'; };
+
+function showPlaza(){
+  const box = $('plaza'), list = $('plazaList');
+  box.style.display = 'block';
+  list.innerHTML = '<div class="empty">正在拉取房间…</div>';
+  const rooms = [];
+  let pc;
+  try {
+    pc = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+      clientId: 'plz_' + Math.random().toString(36).slice(2, 9), clean: true,
+      connectTimeout: 5000, reconnectPeriod: 0
+    });
+  } catch(e) { list.innerHTML = '<div class="empty">连不上中继</div>'; return; }
+  pc.on('connect', () => pc.subscribe('dbt/pub/list/+', { qos: 1 }));
+  pc.on('message', (t, m) => {
+    const raw = m.toString();
+    if (!raw) return;
+    let o; try { o = JSON.parse(raw); } catch(e){ return; }
+    const ch = o.ch || '';
+    if (!ch || rooms.some(r => r.ch === ch)) return;
+    rooms.push({ ch, n: o.n || '匿名房主', p: /-/.test(ch) });
+  });
+  setTimeout(() => {
+    try { pc.end(true); } catch(e){}
+    if (!rooms.length) { list.innerHTML = '<div class="empty">现在还没有人把房间公开出来。</div>'; return; }
+    list.innerHTML = '';
+    rooms.forEach(r => {
+      const d = document.createElement('div');
+      d.className = 'it';
+      d.innerHTML = '<div class="nm">' + r.n + '<div class="ch">' + r.ch +
+        '</div></div>' + (r.p ? '' : '<div class="lock">公开</div>');
+      d.onclick = () => {
+        $('ch').value = r.p ? r.ch.slice(0, r.ch.lastIndexOf('-')) : r.ch;
+        if (r.p) { $('pwd').focus(); $('state').textContent = '这个房间设了口令，请填口令后点连接'; }
+        else connect();
+        box.style.display = 'none';
+      };
+      list.appendChild(d);
+    });
+  }, 4000);
+}
 $('send').onclick = () => {
   const v = $('msg').value.trim();
   if (!v) return;
