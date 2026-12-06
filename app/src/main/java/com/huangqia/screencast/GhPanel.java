@@ -312,7 +312,7 @@ public class GhPanel {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    JSONArray arr = jsonArray("https://api.github.com/user/repos?per_page=40&sort=updated&affiliation=owner");
+                    JSONArray arr = jsonArray("https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner");
                     final List<JSONObject> list = new ArrayList<>();
                     for (int i = 0; i < arr.length(); i++) list.add(arr.getJSONObject(i));
                     act.runOnUiThread(new Runnable() {
@@ -490,7 +490,7 @@ public class GhPanel {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    JSONArray arr = jsonArray("https://api.github.com/repos/" + full + "/releases?per_page=6");
+                    JSONArray arr = jsonArray("https://api.github.com/repos/" + full + "/releases?per_page=" + REL_PAGE);
                     final JSONArray rel = arr;
                     act.runOnUiThread(new Runnable() {
                         @Override public void run() {
@@ -509,6 +509,7 @@ public class GhPanel {
                             for (int i = 0; i < rel.length(); i++) {
                                 try { addReleaseCard(full, branch, rel.getJSONObject(i)); } catch (Exception ignored) {}
                             }
+                            if (rel.length() >= REL_PAGE) addMoreReleases(full, branch, 2);
                         }
                     });
                 } catch (Exception e) {
@@ -523,6 +524,46 @@ public class GhPanel {
                 }
             }
         }).start();
+    }
+
+    private static final int REL_PAGE = 10;
+
+    /** 追加下一页发布版本；GitHub 单页最多 100，按页翻能看全 */
+    private void addMoreReleases(final String full, final String branch, final int page) {
+        final TextView more = pill("加载更多发布版本 ›", ACCENT, "#FFFFFF");
+        more.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                listBox.removeView(more);
+                more.setText("读取中…");
+                more.setEnabled(false);
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            final JSONArray arr = jsonArray("https://api.github.com/repos/" + full
+                                    + "/releases?per_page=" + REL_PAGE + "&page=" + page);
+                            act.runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    for (int i = 0; i < arr.length(); i++) {
+                                        try { addReleaseCard(full, branch, arr.getJSONObject(i)); } catch (Exception ignored) {}
+                                    }
+                                    if (arr.length() >= REL_PAGE) addMoreReleases(full, branch, page + 1);
+                                    else listBox.addView(tip("没有更多了"));
+                                }
+                            });
+                        } catch (Exception e) {
+                            act.runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    more.setText("加载失败，点我再试");
+                                    more.setEnabled(true);
+                                    listBox.addView(more);
+                                }
+                            });
+                        }
+                    }
+                }).start();
+            }
+        });
+        listBox.addView(more);
     }
 
     private View tabRow(final String full, final String branch) {

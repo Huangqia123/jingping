@@ -716,6 +716,25 @@ public class MainActivity extends AppCompatActivity {
 
     private String chatTopic() { return "dbt/msg/" + roomKey(); }
 
+    /** 订阅带重试：连接刚建立时 Paho 偶发抛 MqttException，等 1.5 秒再补一次 */
+    private void subscribeSafe(final int attempt) {
+        if (mqtt == null || !mqtt.isConnected()) return;
+        boolean ok = true;
+        for (String t : new String[]{chatTopic(), "dbt/msg/+"}) {
+            try { mqtt.subscribe(t, 1); } catch (Throwable e) { ok = false; }
+        }
+        if (!ok) {
+            if (attempt < 3) {
+                postChatState("订阅重试中…");
+                ui.postDelayed(new Runnable() {
+                    @Override public void run() { subscribeSafe(attempt + 1); }
+                }, 1500L * (attempt + 1));
+            } else {
+                postChatState("订阅失败：中继拒绝，稍后自动重连");
+            }
+        }
+    }
+
     private void connectChat() {
         final String want = chatTopic();
         if (want.equals(mqttTopic) && mqtt != null && mqtt.isConnected()) {
@@ -750,13 +769,8 @@ public class MainActivity extends AppCompatActivity {
             mqtt.setCallback(new MqttCallbackExtended() {
                 @Override
                 public void connectComplete(boolean reconnect, String serverURI) {
-                    try {
-                        mqtt.subscribe(chatTopic(), 1);
-                        mqtt.subscribe("dbt/msg/+", 1);
-                        postChatState((reconnect ? "已重连 · " : "已连接 · ") + chatTopic());
-                    } catch (Exception e) {
-                        postChatState("订阅失败：" + e.getClass().getSimpleName());
-                    }
+                    postChatState((reconnect ? "已重连 · " : "已连接 · ") + chatTopic());
+                    subscribeSafe(1);
                 }
 
                 @Override
@@ -776,9 +790,8 @@ public class MainActivity extends AppCompatActivity {
                 public void deliveryComplete(IMqttDeliveryToken token) {}
             });
             mqtt.connect(o);
-            mqtt.subscribe(chatTopic(), 1);
-            mqtt.subscribe("dbt/msg/+", 1);
             postChatState("已连接 · " + chatTopic());
+            subscribeSafe(1);
             mqttExec.execute(new Runnable() { @Override public void run() { publishPresenceNow(); } });
         } catch (Exception e) {
             postChatState("连接失败：" + e.getClass().getSimpleName());
