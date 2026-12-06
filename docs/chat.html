@@ -81,7 +81,8 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
   <input type="file" id="file" accept="image/*" hidden />
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="./assets/mqtt.min.js"></script>
+<script>if (typeof mqtt === "undefined") { document.write('<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"><\/script>'); }</script>
 <script>
 const $ = id => document.getElementById(id);
 let client = null, ch = '', myId = 'web_' + Math.random().toString(36).slice(2, 8);
@@ -172,6 +173,10 @@ function startPoll(){
 }
 
 function connect(){
+  if (typeof mqtt === 'undefined') {
+    $('state').textContent = 'MQTT 库没加载出来（cdn 被墙？），刷新页面再试';
+    return;
+  }
   ch = roomKey();
   if (!$('ch').value.trim()) { $('state').textContent = '先填房间号'; return; }
   if (client) { try { client.end(true); } catch(e){} }
