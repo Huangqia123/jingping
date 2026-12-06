@@ -805,6 +805,15 @@ public class MainActivity extends AppCompatActivity {
         scrollToBottom();
     }
 
+    @Override
+    public void onBackPressed() {
+        if (ghPanel != null && ghPanel.isShown()) {
+            ghPanel.hide();
+            return;
+        }
+        super.onBackPressed();
+    }
+
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density);
     }

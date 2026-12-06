@@ -71,14 +71,14 @@ public class GhPanel {
 
     public GhPanel(Activity a, ViewGroup root) {
         act = a;
-        widthPx = Math.min(dp(360), act.getResources().getDisplayMetrics().widthPixels * 5 / 6);
+        widthPx = act.getResources().getDisplayMetrics().widthPixels;
 
         panel = new LinearLayout(act);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(Color.parseColor(BG));
         panel.setElevation(dp(10));
         panel.setPadding(dp(12), dp(14), dp(10), dp(8));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(widthPx, ViewGroup.LayoutParams.MATCH_PARENT);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         lp.gravity = Gravity.LEFT;
         panel.setLayoutParams(lp);
         panel.setTranslationX(-widthPx);
@@ -398,7 +398,7 @@ public class GhPanel {
         card.addView(foot);
 
         card.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { browse(full, "", branch); }
+            @Override public void onClick(View v) { openRepo(full, branch); }
         });
         listBox.addView(card);
     }
@@ -438,6 +438,137 @@ public class GhPanel {
                 } catch (Exception ignored) {}
             }
         }).start();
+    }
+
+    /* ---------- 仓库页（先看发布版，再看源码） ---------- */
+
+    private void openRepo(final String full, final String branch) {
+        curRepo = full; curPath = ""; curBranch = branch;
+        listBox.removeAllViews();
+        listBox.addView(crumb(full, ""));
+        listBox.addView(tabRow(full, branch));
+        listBox.addView(tip("读取 Release…"));
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    JSONArray arr = jsonArray("https://api.github.com/repos/" + full + "/releases?per_page=6");
+                    final JSONArray rel = arr;
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            listBox.removeAllViews();
+                            listBox.addView(crumb(full, ""));
+                            listBox.addView(tabRow(full, branch));
+                            if (rel.length() == 0) {
+                                listBox.addView(tip("这个仓库没有 Release（很多文档类仓库就没有）。"));
+                                TextView toCode = pill("看源码文件 ›", ACCENT, "#FFFFFF");
+                                toCode.setOnClickListener(new View.OnClickListener() {
+                                    @Override public void onClick(View v) { browse(full, "", branch); }
+                                });
+                                listBox.addView(toCode);
+                                return;
+                            }
+                            for (int i = 0; i < rel.length(); i++) {
+                                try { addReleaseCard(full, branch, rel.getJSONObject(i)); } catch (Exception ignored) {}
+                            }
+                        }
+                    });
+                } catch (Exception e) {
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            listBox.removeAllViews();
+                            listBox.addView(crumb(full, ""));
+                            listBox.addView(tabRow(full, branch));
+                            listBox.addView(tip("Release 读取失败，可以直接看源码"));
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private View tabRow(final String full, final String branch) {
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(4), 0, dp(4));
+        TextView rel = pill("发布版本", ACCENT, "#FFFFFF");
+        rel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openRepo(full, branch); }
+        });
+        row.addView(rel);
+        TextView code = pill("源码文件", CHIP, INK);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(dp(6), 0, 0, 0);
+        code.setLayoutParams(p);
+        code.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { browse(full, "", branch); }
+        });
+        row.addView(code);
+        TextView star = pill("★ 收藏", CHIP, INK);
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p2.setMargins(dp(6), 0, 0, 0);
+        star.setLayoutParams(p2);
+        row.addView(star);
+        return row;
+    }
+
+    private void addReleaseCard(final String full, final String branch, JSONObject rel) throws Exception {
+        String tag = rel.optString("tag_name");
+        String rname = rel.optString("name");
+        String date = rel.optString("published_at");
+        JSONArray assets = rel.optJSONArray("assets");
+
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.parseColor(CARD));
+        g.setCornerRadius(dp(16));
+        box.setBackground(g);
+        box.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.setMargins(0, dp(5), 0, dp(5));
+        box.setLayoutParams(bp);
+
+        TextView t = new TextView(act);
+        t.setText(tag + (TextUtils.isEmpty(rname) || rname.equals(tag) ? "" : " · " + rname));
+        t.setTextColor(Color.parseColor(INK));
+        t.setTextSize(13);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(t);
+
+        TextView d = new TextView(act);
+        d.setText("发布 " + daysAgo(date));
+        d.setTextColor(Color.parseColor(SUB));
+        d.setTextSize(10);
+        d.setPadding(0, dp(2), 0, dp(4));
+        box.addView(d);
+
+        if (assets != null && assets.length() > 0) {
+            for (int i = 0; i < assets.length(); i++) {
+                final JSONObject a = assets.getJSONObject(i);
+                final String an = a.optString("name");
+                long size = a.optLong("size");
+                final String url = a.optString("browser_download_url");
+                LinearLayout ar = new LinearLayout(act);
+                ar.setOrientation(LinearLayout.HORIZONTAL);
+                ar.setGravity(Gravity.CENTER_VERTICAL);
+                ar.setPadding(0, dp(5), 0, 0);
+                TextView anTv = new TextView(act);
+                anTv.setText(an + "\n" + human(size));
+                anTv.setTextColor(Color.parseColor("#25262B"));
+                anTv.setTextSize(11);
+                anTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                ar.addView(anTv);
+                TextView dl = pill("下载", ACCENT, "#FFFFFF");
+                dl.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { download(url, an); }
+                });
+                ar.addView(dl);
+                box.addView(ar);
+            }
+        } else {
+            box.addView(tip("这个版本没有上传附件，只能看源码"));
+        }
+        listBox.addView(box);
     }
 
     /* ---------- 文件树 ---------- */
