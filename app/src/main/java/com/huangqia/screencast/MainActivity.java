@@ -117,6 +117,22 @@ public class MainActivity extends AppCompatActivity {
 
         final android.view.ViewGroup rootView = findViewById(R.id.root);
         ghPanel = new GhPanel(this, rootView);
+        findViewById(R.id.btn_menu).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { ghPanel.show(); }
+        });
+        try {
+            String vn = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            setTitle("镜屏 MirrorCast · " + vn);
+        } catch (Exception ignored) {}
+        findViewById(R.id.btn_gh).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { ghPanel.show(); }
+        });
+        try {
+            android.widget.TextView title = (android.widget.TextView) ((android.view.ViewGroup)
+                    findViewById(R.id.btn_gh).getParent()).getChildAt(1);
+            title.setText("镜屏 MirrorCast · " + getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName);
+        } catch (Exception ignored) {}
         findViewById(R.id.left_edge).setOnTouchListener(new View.OnTouchListener() {
             float downX;
             @Override public boolean onTouch(View v, android.view.MotionEvent e) {
@@ -618,6 +634,7 @@ public class MainActivity extends AppCompatActivity {
             }
             if (TextUtils.isEmpty(body)) return;
             String who = o.optString("n", "对方");
+            if (store.hasDup("in", body, ts)) return;
             String av = o.optString("a", "");
             store.insert("in", kind, body, ts, channel, who, av);
             final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts, who, av);

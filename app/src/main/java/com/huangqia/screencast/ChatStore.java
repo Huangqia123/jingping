@@ -62,6 +62,20 @@ public class ChatStore extends SQLiteOpenHelper {
         getWritableDatabase().insert("msg", null, cv);
     }
 
+    /** 库里已有同一方向 + 同一内容 + 同一时间戳，就认为重复了（防 MQTT retain / 轮询重复投递） */
+    public boolean hasDup(String dir, String body, long ts) {
+        try {
+            android.database.Cursor c = getReadableDatabase().rawQuery(
+                    "select _id from msg where dir=? and body=? and ts=? limit 1",
+                    new String[]{dir, body, String.valueOf(ts)});
+            boolean dup = c.moveToFirst();
+            c.close();
+            return dup;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public List<Msg> loadAll(int limit, String ch) {
         List<Msg> out = new ArrayList<>();
         Cursor c = getReadableDatabase().rawQuery(
