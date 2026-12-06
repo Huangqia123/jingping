@@ -116,7 +116,16 @@ public class MainActivity extends AppCompatActivity {
         rxLine = findViewById(R.id.rx);
 
         SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
-        channel = sp.getString("channel", "0813");
+        String saved = sp.getString("channel", null);
+        if (saved == null || TextUtils.isEmpty(saved)) {
+            java.security.SecureRandom rnd = new java.security.SecureRandom();
+            StringBuilder sb = new StringBuilder("jp-");
+            String ab = "abcdefghjkmnpqrstuvwxyz23456789";
+            for (int i = 0; i < 6; i++) sb.append(ab.charAt(rnd.nextInt(ab.length())));
+            saved = sb.toString();
+            sp.edit().putString("channel", saved).apply();
+        }
+        channel = saved;
         channelInput.setText(channel);
 
         store = new ChatStore(this);
@@ -193,9 +202,16 @@ public class MainActivity extends AppCompatActivity {
         ui.post(tick);
     }
 
+    private String newChannel() {
+        String hex = Long.toHexString(Double.doubleToLongBits(Math.random())
+                ^ System.nanoTime()).toLowerCase();
+        if (hex.length() > 6) hex = hex.substring(hex.length() - 6);
+        return "jp-" + hex;
+    }
+
     private void commitChannel() {
         String c = channelInput.getText().toString().trim();
-        if (TextUtils.isEmpty(c)) c = "0813";
+        if (TextUtils.isEmpty(c)) c = channel;
         if (!c.equals(channel)) {
             channel = c;
             getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("channel", c).apply();
@@ -449,7 +465,7 @@ public class MainActivity extends AppCompatActivity {
 
     private String currentChannel() {
         String c = channelInput.getText().toString().trim();
-        return TextUtils.isEmpty(c) ? "0813" : c;
+        return TextUtils.isEmpty(c) ? channel : c;
     }
 
     private void refreshStatus() {
