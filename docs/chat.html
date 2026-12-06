@@ -132,7 +132,6 @@ function startPoll(){
 function connect(){
   ch = $('ch').value.trim();
   if (!ch) { $('state').textContent = '先填通道号'; return; }
-  localStorage.setItem('jp_ch', ch);
   if (client) { try { client.end(true); } catch(e){} }
   $('go').disabled = true;
   $('state').textContent = '连接中…';
@@ -182,10 +181,17 @@ $('file').onchange = e => {
   e.target.value = '';
 };
 
+try { localStorage.removeItem('jp_ch'); } catch(e) {}
 const u = new URL(location.href);
-if (u.searchParams.get('ch')) $('ch').value = u.searchParams.get('ch');
-else if (localStorage.getItem('jp_ch')) $('ch').value = localStorage.getItem('jp_ch');
-if ($('ch').value) connect();
+const fromUrl = u.searchParams.get('ch');
+if (fromUrl) {
+  // 只有链接里明确带了通道号才自动连，其它一律留空等手动输入
+  $('ch').value = fromUrl;
+  connect();
+} else {
+  $('ch').value = '';
+  $('ch').focus();
+}
 startPoll();
 </script>
 </body>
