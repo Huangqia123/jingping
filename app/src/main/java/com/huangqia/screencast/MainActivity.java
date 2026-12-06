@@ -28,6 +28,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import androidx.annotation.Nullable;
@@ -905,6 +906,10 @@ public class MainActivity extends AppCompatActivity {
                     iv.setLayoutParams(new LinearLayout.LayoutParams(w, h));
                     iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
                     iv.setImageBitmap(bmp);
+                    final Bitmap full = bmp;
+                    iv.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) { showImagePreview(full); }
+                    });
                     box.addView(iv);
                 }
             } catch (Exception e) {
@@ -960,6 +965,77 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception ignored) {}
         }
         return null;
+    }
+
+    /** 全屏看图：黑色底 + 返回箭头 + 双指缩放/拖动，返回键也能退 */
+    private void showImagePreview(final Bitmap bmp) {
+        final android.app.Dialog d = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+        final ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        iv.setLayoutParams(lp);
+
+        final android.graphics.Matrix mx = new android.graphics.Matrix();
+        iv.setImageMatrix(mx);
+        final float[] vals = new float[9];
+        final android.view.ScaleGestureDetector sg = new android.view.ScaleGestureDetector(this,
+                new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override public boolean onScale(android.view.ScaleGestureDetector det) {
+                mx.postScale(det.getScaleFactor(), det.getScaleFactor(), det.getFocusX(), det.getFocusY());
+                iv.setImageMatrix(mx);
+                return true;
+            }
+        });
+        final float[] last = new float[2];
+        iv.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, android.view.MotionEvent e) {
+                sg.onTouchEvent(e);
+                if (e.getPointerCount() == 1) {
+                    if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                        last[0] = e.getX(); last[1] = e.getY();
+                    } else if (e.getActionMasked() == android.view.MotionEvent.ACTION_MOVE) {
+                        mx.postTranslate(e.getX() - last[0], e.getY() - last[1]);
+                        iv.setImageMatrix(mx);
+                        last[0] = e.getX(); last[1] = e.getY();
+                    }
+                }
+                return true;
+            }
+        });
+        root.addView(iv);
+
+        TextView back = new TextView(this);
+        back.setText("‹  返回");
+        back.setTextColor(Color.WHITE);
+        back.setTextSize(16);
+        back.setPadding(dp(18), dp(28), dp(18), dp(12));
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { d.dismiss(); }
+        });
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bl.gravity = Gravity.TOP | Gravity.START;
+        back.setLayoutParams(bl);
+        root.addView(back);
+
+        d.setContentView(root);
+        d.setOnShowListener(null);
+        d.show();
+        // 双击还原
+        iv.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                mx.reset();
+                iv.setImageMatrix(mx);
+                return true;
+            }
+        });
+        d.setOnDismissListener(null);
+        // 返回键由 Dialog 自己吃掉
+        d.setCanceledOnTouchOutside(false);
     }
 
     @Override
