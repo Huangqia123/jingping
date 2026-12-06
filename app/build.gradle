@@ -10,8 +10,8 @@ android {
         applicationId "com.huangqia.screencast"
         minSdk 26
         targetSdk 34
-        versionCode 25
-        versionName "2.10.2"
+        versionCode 26
+        versionName "2.10.3"
     }
 
     buildTypes {
@@ -29,4 +29,6 @@ android {
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5'
+    implementation 'dev.rikka.shizuku:api:13.1.0'
+    implementation 'dev.rikka.shizuku:provider:13.1.0'
 }

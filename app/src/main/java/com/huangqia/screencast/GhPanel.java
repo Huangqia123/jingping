@@ -1051,6 +1051,35 @@ public class GhPanel {
         }
     }
 
+    /** Shizuku / ADB 授权下静默安装 */
+    private boolean adbInstall(File f) {
+        try {
+            if (!rikka.shizuku.Shizuku.pingBinder()) {
+                Toast.makeText(act, "Shizuku 没跑，正在退回其它方式", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+            if (rikka.shizuku.Shizuku.checkSelfPermission() != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                rikka.shizuku.Shizuku.requestPermission(1001);
+                Toast.makeText(act, "去 Shizuku 里给镜屏授权，然后再点下载", Toast.LENGTH_LONG).show();
+                return false;
+            }
+            Process p = rikka.shizuku.Shizuku.newProcess(
+                    new String[]{"pm", "install", "-r", f.getAbsolutePath()}, null, null);
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
+            StringBuilder log = new StringBuilder();
+            String l;
+            while ((l = r.readLine()) != null) log.append(l).append('\n');
+            r.close();
+            int code = p.waitFor();
+            boolean ok = code == 0 || log.toString().contains("Success");
+            Toast.makeText(act, ok ? "ADB 静默安装成功：" + f.getName() : "ADB 安装失败：" + log,
+                    ok ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+            return ok;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     private boolean hasRoot() {
         try {
             Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "id"});
@@ -1066,7 +1095,8 @@ public class GhPanel {
 
     private void installApk(File f) {
         if (!f.exists()) { Toast.makeText(act, "文件不存在：" + f.getName(), Toast.LENGTH_SHORT).show(); return; }
-        // 有 root 直接静默装，没 root 走系统安装界面
+        // 优先级：Shizuku(ADB) → su(root) → 系统安装器
+        if (adbInstall(f)) return;
         if (hasRoot()) {
             try {
                 Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "pm install -r " + f.getAbsolutePath()});
