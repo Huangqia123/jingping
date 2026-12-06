@@ -860,8 +860,8 @@ public class MainActivity extends AppCompatActivity {
             java.util.Iterator<String> it = sentIds.iterator();
             if (it.hasNext()) { it.next(); it.remove(); }
         }
-        store.insert("out", kind, body, ts, channel, myName, myAvatarB64);
-        addBubble(new ChatStore.Msg("out", kind, body, ts, myName, myAvatarB64));
+        store.insert("out", kind, body, ts, channel, "软件_" + myName, myAvatarB64);
+        addBubble(new ChatStore.Msg("out", kind, body, ts, "软件_" + myName, myAvatarB64));
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -874,6 +874,7 @@ public class MainActivity extends AppCompatActivity {
                     o.put("d", body);
                     o.put("t", ts);
                     o.put("id", mid);
+                    o.put("src", "app");
                     o.put("n", myName);
                     if (!myAvatarB64.isEmpty()) o.put("a", myAvatarB64);
                     MqttMessage mm = new MqttMessage(o.toString().getBytes("UTF-8"));
@@ -896,7 +897,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void addBubble(ChatStore.Msg m) {
         boolean mine = "out".equals(m.dir);
-        String who = (m.who == null || m.who.isEmpty()) ? (mine ? myName : "对方") : m.who;
+        String who = (m.who == null || m.who.isEmpty()) ? (mine ? ("软件_" + myName) : "对方") : m.who;
 
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);

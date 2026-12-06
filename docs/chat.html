@@ -43,6 +43,7 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
 
   <div class="bar">
     <input id="ch" placeholder="通道号（手机 App 顶部那串随机字符）" autocomplete="off" />
+    <input id="nick" placeholder="你的昵称" autocomplete="off" style="max-width:110px" />
     <button id="go">连接</button>
   </div>
   <div class="state" id="state">未连接</div>
@@ -72,7 +73,7 @@ let pollTimer = null, liveTimer = null;
 function now(){ return Date.now(); }
 function stamp(t){ const d = new Date(t); return d.toTimeString().slice(0,5); }
 
-function addBubble(dir, kind, body, t){
+function addBubble(dir, kind, body, t, who){
   const row = document.createElement('div');
   row.className = 'row' + (dir === 'out' ? ' mine' : '');
   const bub = document.createElement('div');
@@ -86,7 +87,8 @@ function addBubble(dir, kind, body, t){
   }
   const meta = document.createElement('div');
   meta.className = 'meta';
-  meta.textContent = stamp(t) + (dir === 'out' ? ' · 我' : ' · 对方');
+  const label = who || (dir === 'out' ? '我' : '对方');
+  meta.textContent = label + ' · ' + stamp(t);
   bub.appendChild(meta);
   row.appendChild(bub);
   $('list').appendChild(row);
@@ -99,17 +101,22 @@ function handle(raw){
   if (o.s !== 'msg') return;
   if (seen.has(o.id)) return;
   seen.add(o.id);
-  addBubble(o.from === 'viewer' ? 'out' : 'in', o.k, o.d, o.t || now());
+  const me = (o.id || '').startsWith(myId);
+  const name = (o.n || '匿名');
+  const pref = o.src === 'web' ? '网页_' : (o.src === 'app' ? '软件_' : '');
+  addBubble(me ? 'out' : 'in', o.k, o.d, o.t || now(), (me ? '我·' : '') + pref + name);
   $('state').textContent = '已连接 · dbt/msg/' + ch + ' · 收到 ' + seen.size + ' 条';
 }
+
+function nick(){ return ($('nick').value || '').trim() || '网页访客'; }
 
 function publish(kind, body){
   if (!client || !client.connected) { $('state').textContent = '先点「连接」'; return; }
   const id = myId + '_' + now();
-  const payload = JSON.stringify({ s:'msg', from:'viewer', k:kind, d:body, t:now(), id });
+  const payload = JSON.stringify({ s:'msg', from:'viewer', src:'web', n:nick(), k:kind, d:body, t:now(), id });
   seen.add(id);
   client.publish('dbt/msg/' + ch, payload, { qos:1, retain:true });
-  addBubble('out', kind, body, now());
+  addBubble('out', kind, body, now(), '我·网页_' + nick());
 }
 
 /* 每秒主动拉一次保留消息，防止推送失效 */
