@@ -56,6 +56,8 @@ import java.net.URL;
 
 public class MainActivity extends AppCompatActivity {
 
+    private GhPanel ghPanel;
+
     private static final int REQ_PROJECTION = 1001;
     private static final int REQ_IMAGE = 1003;
     private static final int REQ_AVATAR = 1004;
@@ -112,6 +114,21 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+
+        final android.view.ViewGroup rootView = findViewById(R.id.root);
+        ghPanel = new GhPanel(this, rootView);
+        findViewById(R.id.left_edge).setOnTouchListener(new View.OnTouchListener() {
+            float downX;
+            @Override public boolean onTouch(View v, android.view.MotionEvent e) {
+                switch (e.getAction()) {
+                    case android.view.MotionEvent.ACTION_DOWN: downX = e.getRawX(); return true;
+                    case android.view.MotionEvent.ACTION_UP:
+                        if (e.getRawX() - downX > dp(40)) { ghPanel.show(); }
+                        return true;
+                }
+                return false;
+            }
+        });
 
         mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         channelInput = findViewById(R.id.channel);
