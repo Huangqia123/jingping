@@ -282,63 +282,45 @@ public class MainActivity extends AppCompatActivity {
                 .setNegativeButton("取消", null)
                 .show();
     }
-
     private void githubLogin() {
-        if (GitHubAuth.clientId(this).isEmpty()) {
-            final EditText et = new EditText(this);
-            et.setHint("填 GitHub OAuth App 的 client_id");
-            new AlertDialog.Builder(this)
-                    .setTitle("先配 client_id")
-                    .setMessage("去 GitHub → Settings → Developer settings → OAuth Apps → New OAuth App，\n勾选 Enable Device Flow，把 Client ID 填到这里。")
-                    .setView(et)
-                    .setPositiveButton("保存", new DialogInterface.OnClickListener() {
-                        @Override public void onClick(DialogInterface d, int w) {
-                            String v = et.getText().toString().trim();
-                            if (!v.isEmpty()) {
-                                GitHubAuth.setClientId(MainActivity.this, v);
-                                githubLogin();
-                            }
-                        }
-                    })
-                    .setNegativeButton("取消", null)
-                    .show();
-            return;
-        }
-        GitHubAuth.Callback cb = new GitHubAuth.Callback() {
+        final AlertDialog wait = new AlertDialog.Builder(this)
+                .setTitle("正在连 GitHub")
+                .setMessage("马上跳到浏览器，登录并点「Authorize」就行。")
+                .setCancelable(false)
+                .create();
+        wait.show();
+        new GitHubAuth().start(this, new GitHubAuth.Callback() {
             @Override public void onCode(final String userCode, final String uri) {
+                wait.dismiss();
                 android.content.ClipboardManager cm =
                         (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("code", userCode));
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("去 GitHub 输这个码")
-                        .setMessage("验证码：" + userCode + "\n（已复制到剪贴板）\n\n打开浏览器后会跳到授权页，粘贴这个码即可。")
-                        .setPositiveButton("打开浏览器", new DialogInterface.OnClickListener() {
-                            @Override public void onClick(DialogInterface d, int w) {
-                                try {
-                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(uri)));
-                                } catch (Exception ignored) {}
-                            }
-                        })
-                        .setNegativeButton("稍后", null)
-                        .show();
+                Toast.makeText(MainActivity.this, "验证码 " + userCode + " 已复制", Toast.LENGTH_LONG).show();
+                try {
+                    String u = uri + (uri.contains("?") ? "&" : "?") + "user_code=" + userCode;
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u)));
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "没浏览器，手输码：" + userCode, Toast.LENGTH_LONG).show();
+                }
             }
             @Override public void onDone(final String login, final String avatarUrl) {
+                Toast.makeText(MainActivity.this, "授权成功，正在拉资料…", Toast.LENGTH_SHORT).show();
                 new Thread(new Runnable() {
                     @Override public void run() {
                         try {
                             java.io.InputStream in = new URL(avatarUrl).openStream();
-                            java.io.File f = new java.io.File(getFilesDir(), "avatar.jpg");
+                            java.io.File f = new java.io.File(getFilesDir(), "avatar_gh.jpg");
                             java.io.FileOutputStream out = new java.io.FileOutputStream(f);
                             byte[] buf = new byte[8192];
                             int n;
                             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                             out.close(); in.close();
                             avatarFile = f.getAbsolutePath();
+                            myName = login;
                             getSharedPreferences(PREF, MODE_PRIVATE).edit()
                                     .putString("avatar", avatarFile)
-                                    .putString("nick", login).apply();
-                            myName = login;
-                            ui.post(new Runnable() { @Override public void run() {
+                                    .putString("nick", myName).apply();
+                            runOnUiThread(new Runnable() { @Override public void run() {
                                 nickTv.setText(myName);
                                 showAvatar();
                                 buildMyAvatar();
@@ -346,21 +328,21 @@ public class MainActivity extends AppCompatActivity {
                                 Toast.makeText(MainActivity.this, "已绑定 GitHub：" + myName, Toast.LENGTH_SHORT).show();
                             }});
                         } catch (Exception e) {
-                            ui.post(new Runnable() { @Override public void run() {
-                                Toast.makeText(MainActivity.this, "头像下载失败", Toast.LENGTH_SHORT).show();
+                            runOnUiThread(new Runnable() { @Override public void run() {
+                                Toast.makeText(MainActivity.this, "头像下载失败，名字已更新", Toast.LENGTH_SHORT).show();
+                                nickTv.setText(myName); buildMyAvatar(); renderHistory();
                             }});
                         }
                     }
                 }).start();
             }
             @Override public void onError(final String msg) {
-                ui.post(new Runnable() { @Override public void run() {
-                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
-                }});
+                wait.dismiss();
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
             }
-        };
-        new GitHubAuth().start(this, cb);
+        });
     }
+
 
     private void setupAccount(final boolean firstRun) {
         LinearLayout box = new LinearLayout(this);

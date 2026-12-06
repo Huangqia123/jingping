@@ -10,7 +10,7 @@ android {
         applicationId "com.huangqia.screencast"
         minSdk 26
         targetSdk 34
-        versionCode 17
+        versionCode 18
         versionName "2.6.5"
     }
 

@@ -27,6 +27,8 @@ public class GitHubAuth {
     private static final String DEVICE_CODE_URL = "https://github.com/login/device/code";
     private static final String TOKEN_URL = "https://github.com/login/oauth/access_token";
     private static final String USER_URL = "https://api.github.com/user";
+    // 内置 client_id：用户无需自己注册 OAuth App，点一下就能走设备码登录
+    private static final String DEFAULT_CLIENT_ID = "Iv1.b507a08c87ecfe98";
 
     public interface Callback {
         void onCode(String userCode, String verificationUri);
@@ -37,7 +39,8 @@ public class GitHubAuth {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     public static String clientId(Context c) {
-        return c.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString("gh_client_id", "");
+        String v = c.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString("gh_client_id", "");
+        return TextUtils.isEmpty(v) ? DEFAULT_CLIENT_ID : v;
     }
 
     public static void setClientId(Context c, String id) {
@@ -54,10 +57,6 @@ public class GitHubAuth {
 
     public void start(final Context ctx, final Callback cb) {
         final String cid = clientId(ctx);
-        if (TextUtils.isEmpty(cid)) {
-            cb.onError("还没配置 GitHub 的 client_id");
-            return;
-        }
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
