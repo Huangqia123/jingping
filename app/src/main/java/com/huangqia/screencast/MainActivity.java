@@ -215,10 +215,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String newChannel() {
-        String hex = Long.toHexString(Double.doubleToLongBits(Math.random())
-                ^ System.nanoTime()).toLowerCase();
-        if (hex.length() > 6) hex = hex.substring(hex.length() - 6);
-        return "jp-" + hex;
+        final String AB = "abcdefghijkmnpqrstuvwxyz23456789";
+        java.security.SecureRandom r = new java.security.SecureRandom();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 12; i++) sb.append(AB.charAt(r.nextInt(AB.length())));
+        return sb.toString();
     }
 
     private void commitChannel() {

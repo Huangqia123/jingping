@@ -42,7 +42,7 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
   </div>
 
   <div class="bar">
-    <input id="ch" placeholder="通道号，例如 jp-njbvy9" autocomplete="off" />
+    <input id="ch" placeholder="通道号（手机 App 顶部那串随机字符）" autocomplete="off" />
     <button id="go">连接</button>
   </div>
   <div class="state" id="state">未连接</div>
@@ -57,7 +57,7 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
 
   <div class="hint">
     同一通道号＝同一个房间，手机 App 和这里都能收发。<br>
-    中继走公共 broker.emqx.io，通道号请自己起一串别人猜不到的，别用 0813。
+    中继走公共 broker.emqx.io。通道号请用 App 自动生成的随机串，别用 0813 这类好猜的号。
   </div>
   <input type="file" id="file" accept="image/*" hidden />
 </div>
