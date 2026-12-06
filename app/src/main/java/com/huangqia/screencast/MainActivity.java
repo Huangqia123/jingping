@@ -58,6 +58,10 @@ import java.net.URL;
 public class MainActivity extends AppCompatActivity {
 
     private GhPanel ghPanel;
+    private android.speech.tts.TextToSpeech tts;
+    private boolean ttsReady = false;
+    private boolean autoRead = true;
+    private TextView scanTts;
 
     private static final int REQ_PROJECTION = 1001;
     private static final int REQ_IMAGE = 1003;
@@ -116,10 +120,22 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        autoRead = getSharedPreferences(PREF, MODE_PRIVATE).getBoolean("auto_read", true);
+        scanTts = (TextView) findViewById(R.id.btn_tts);
+        initTts();
+
         final android.view.ViewGroup rootView = findViewById(R.id.root);
         ghPanel = new GhPanel(this, rootView);
         findViewById(R.id.btn_menu).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { ghPanel.show(); }
+        });
+        scanTts.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                autoRead = !autoRead;
+                getSharedPreferences(PREF, MODE_PRIVATE).edit().putBoolean("auto_read", autoRead).apply();
+                scanTts.setText(ttsReady ? (autoRead ? "🔊" : "🔇") : "无语音");
+                Toast.makeText(MainActivity.this, autoRead ? "自动朗读：开" : "自动朗读：关", Toast.LENGTH_SHORT).show();
+            }
         });
         try {
             String vn = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
@@ -267,6 +283,35 @@ public class MainActivity extends AppCompatActivity {
                 ui.postDelayed(this, 6000);
             }
         }, 6000);
+    }
+
+    private void initTts() {
+        try {
+            tts = new android.speech.tts.TextToSpeech(this, new android.speech.tts.TextToSpeech.OnInitListener() {
+                @Override public void onInit(int status) {
+                    if (status == android.speech.tts.TextToSpeech.SUCCESS && tts != null) {
+                        int r = tts.setLanguage(java.util.Locale.CHINA);
+                        ttsReady = r != android.speech.tts.TextToSpeech.LANG_MISSING_DATA
+                                && r != android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED;
+                        scanTts.setText(ttsReady ? (autoRead ? "🔊" : "🔇") : "无语音");
+                    } else {
+                        ttsReady = false;
+                        scanTts.setText("无语音");
+                    }
+                }
+            });
+        } catch (Exception e) {
+            ttsReady = false;
+        }
+    }
+
+    private void speak(String text) {
+        if (!ttsReady || tts == null || TextUtils.isEmpty(text)) return;
+        if (text.startsWith("data:image")) return;
+        try {
+            tts.stop();
+            tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "jp_tts");
+        } catch (Exception ignored) {}
     }
 
     private void loadProfile() {
@@ -774,6 +819,7 @@ public class MainActivity extends AppCompatActivity {
             if (store.hasDup("in", body, ts)) return;
             String av = o.optString("a", "");
             store.insert("in", kind, body, ts, channel, who, av);
+            if ("text".equals(kind) && autoRead) speak(body);
             final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts, who, av);
             ui.post(new Runnable() {
                 @Override
@@ -932,6 +978,20 @@ public class MainActivity extends AppCompatActivity {
         meta.setTextSize(10f);
         meta.setGravity(mine ? Gravity.END : Gravity.START);
         box.addView(meta);
+
+        if (!"img".equals(m.kind) && !TextUtils.isEmpty(m.body)) {
+            TextView spk = new TextView(this);
+            spk.setText("🔊 朗读");
+            spk.setTextColor(Color.parseColor("#9FB4CC"));
+            spk.setTextSize(10f);
+            spk.setPadding(0, 6, 0, 0);
+            spk.setGravity(mine ? Gravity.END : Gravity.START);
+            final String toSay = m.body;
+            spk.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { speak(toSay); }
+            });
+            box.addView(spk);
+        }
 
         col.addView(nameTag);
         col.addView(box);
