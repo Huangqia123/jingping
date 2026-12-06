@@ -3,24 +3,28 @@ package com.huangqia.screencast;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Environment;
 import android.text.TextUtils;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.FrameLayout;
 import android.widget.Spinner;
 import android.widget.TextView;
-import android.widget.ArrayAdapter;
 import android.widget.Toast;
+import android.widget.ArrayAdapter;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -30,36 +34,50 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 左侧 GitHub 抽屉：绑定账号后下滑唤出，列出你的仓库、Release，并支持多种镜像加速下载。
+ * GitHub 商店抽屉（Komi Store 风格浅色 UI）：平台筛选 + 搜索 + 卡片列表 + 应用内浏览文件 + 翻译 + 按需下载。
  */
 public class GhPanel {
 
     public static final String[] MIRROR_NAMES = {"直连 GitHub", "ghfast.top", "gh-proxy.com", "ghproxy.net", "moeyy 镜像"};
     public static final String[] MIRROR_PREFIX = {"", "https://ghfast.top/", "https://gh-proxy.com/", "https://ghproxy.net/", "https://github.moeyy.xyz/"};
 
+    private static final String BG = "#F1F2F6";
+    private static final String CARD = "#FAFAFD";
+    private static final String INK = "#1B1B21";
+    private static final String SUB = "#62656E";
+    private static final String ACCENT = "#5C6BC0";
+    private static final String CHIP = "#E6E6EF";
+
+    private static final String[] PLATFORMS = {"全部", "Android", "Windows", "macOS", "Linux", "HarmonyOS", "iOS"};
+
     private final Activity act;
     private final LinearLayout panel;
     private final LinearLayout listBox;
-    private final TextView titleTv;
     private final ImageView avatarIv;
     private final Spinner mirrorSp;
-    private final TextView hintTv;
+    private final EditText searchEt;
+    private final LinearLayout chipRow;
     private int widthPx;
     private boolean shown;
+    private int platform = 0;
+    private String curRepo = "";
+    private String curPath = "";
+    private String curBranch = "main";
 
     public GhPanel(Activity a, ViewGroup root) {
         act = a;
-        widthPx = Math.min(dp(320), act.getResources().getDisplayMetrics().widthPixels * 4 / 5);
+        widthPx = Math.min(dp(360), act.getResources().getDisplayMetrics().widthPixels * 5 / 6);
 
         panel = new LinearLayout(act);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(Color.parseColor("#10141a"));
+        panel.setBackgroundColor(Color.parseColor(BG));
         panel.setElevation(dp(10));
-        panel.setPadding(dp(12), dp(16), dp(12), dp(10));
+        panel.setPadding(dp(12), dp(14), dp(10), dp(8));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(widthPx, ViewGroup.LayoutParams.MATCH_PARENT);
         lp.gravity = Gravity.LEFT;
         panel.setLayoutParams(lp);
@@ -71,68 +89,114 @@ public class GhPanel {
         head.setGravity(Gravity.CENTER_VERTICAL);
 
         avatarIv = new ImageView(act);
-        avatarIv.setLayoutParams(new LinearLayout.LayoutParams(dp(30), dp(30)));
+        avatarIv.setLayoutParams(new LinearLayout.LayoutParams(dp(26), dp(26)));
         avatarIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
         head.addView(avatarIv);
 
-        titleTv = new TextView(act);
-        titleTv.setText("GitHub");
-        titleTv.setTextColor(Color.parseColor("#e6edf3"));
-        titleTv.setTextSize(14);
+        TextView title = new TextView(act);
+        title.setText("GitHub 商店");
+        title.setTextColor(Color.parseColor(INK));
+        title.setTextSize(17);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         tp.setMargins(dp(8), 0, 0, 0);
-        titleTv.setLayoutParams(tp);
-        head.addView(titleTv);
+        title.setLayoutParams(tp);
+        head.addView(title);
 
-        TextView close = pill("关闭", "#1b2028", "#8b98a8");
+        TextView close = pill("关闭", CHIP, SUB);
         close.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { hide(); }
         });
         head.addView(close);
         panel.addView(head);
 
+        // 平台胶囊
+        LinearLayout chipScroll = new LinearLayout(act);
+        chipScroll.setOrientation(LinearLayout.HORIZONTAL);
+        chipScroll.setPadding(0, dp(10), 0, dp(4));
+        chipRow = chipScroll;
+        panel.addView(chipScroll);
+        rebuildChips();
+
+        // 搜索栏
+        LinearLayout srow = new LinearLayout(act);
+        srow.setOrientation(LinearLayout.HORIZONTAL);
+        srow.setGravity(Gravity.CENTER_VERTICAL);
+        srow.setPadding(0, dp(4), 0, dp(2));
+        GradientDrawable sbg = new GradientDrawable();
+        sbg.setColor(Color.parseColor(CARD));
+        sbg.setCornerRadius(dp(24));
+        srow.setBackground(sbg);
+        srow.setPadding(dp(12), dp(2), dp(4), dp(2));
+
+        searchEt = new EditText(act);
+        searchEt.setHint("搜索仓库、描述…");
+        searchEt.setHintTextColor(Color.parseColor("#9A9CA5"));
+        searchEt.setTextColor(Color.parseColor(INK));
+        searchEt.setTextSize(12);
+        searchEt.setSingleLine(true);
+        searchEt.setBackgroundColor(Color.TRANSPARENT);
+        searchEt.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        srow.addView(searchEt);
+
+        TextView go = pill("搜索", ACCENT, "#FFFFFF");
+        go.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { searchRepos(searchEt.getText().toString().trim()); }
+        });
+        srow.addView(go);
+        panel.addView(srow);
+
+        // 镜像
         LinearLayout mrow = new LinearLayout(act);
         mrow.setOrientation(LinearLayout.HORIZONTAL);
         mrow.setGravity(Gravity.CENTER_VERTICAL);
-        mrow.setPadding(0, dp(10), 0, dp(4));
-
+        mrow.setPadding(0, dp(6), 0, dp(4));
         TextView ml = new TextView(act);
-        ml.setText("加速镜像");
-        ml.setTextColor(Color.parseColor("#8b98a8"));
-        ml.setTextSize(12);
+        ml.setText("下载镜像");
+        ml.setTextColor(Color.parseColor(SUB));
+        ml.setTextSize(10);
         mrow.addView(ml);
-
         mirrorSp = new Spinner(act);
-        ArrayAdapter<String> ad = new ArrayAdapter<>(act, android.R.layout.simple_spinner_dropdown_item, MIRROR_NAMES);
-        mirrorSp.setAdapter(ad);
+        mirrorSp.setAdapter(new ArrayAdapter<>(act, android.R.layout.simple_spinner_dropdown_item, MIRROR_NAMES));
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        sp.setMargins(dp(8), 0, 0, 0);
+        sp.setMargins(dp(6), 0, dp(6), 0);
         mirrorSp.setLayoutParams(sp);
         mrow.addView(mirrorSp);
-
-        TextView rf = pill("刷新", "#12324f", "#7cc4ff");
-        rf.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { loadRepos(); }
+        TextView mine = pill("我的仓库", CHIP, SUB);
+        mine.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { loadMine(); }
         });
-        mrow.addView(rf);
+        mrow.addView(mine);
         panel.addView(mrow);
-
-        hintTv = new TextView(act);
-        hintTv.setText("下拉列表 = 你的仓库，点仓库看 Release");
-        hintTv.setTextColor(Color.parseColor("#5b6674"));
-        hintTv.setTextSize(11);
-        hintTv.setPadding(0, dp(2), 0, dp(6));
-        panel.addView(hintTv);
 
         ScrollView sv = new ScrollView(act);
         listBox = new LinearLayout(act);
         listBox.setOrientation(LinearLayout.VERTICAL);
         sv.addView(listBox);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
-        sv.setLayoutParams(slp);
+        sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         panel.addView(sv);
 
         root.addView(panel);
+    }
+
+    private void rebuildChips() {
+        chipRow.removeAllViews();
+        for (int i = 0; i < PLATFORMS.length; i++) {
+            final int idx = i;
+            boolean on = i == platform;
+            TextView c = pill(PLATFORMS[i], on ? ACCENT : CHIP, on ? "#FFFFFF" : INK);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            p.setMargins(0, 0, dp(6), 0);
+            c.setLayoutParams(p);
+            c.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    platform = idx;
+                    rebuildChips();
+                    searchRepos(searchEt.getText().toString().trim());
+                }
+            });
+            chipRow.addView(c);
+        }
     }
 
     public boolean isShown() { return shown; }
@@ -143,18 +207,9 @@ public class GhPanel {
         panel.animate().translationX(0).setDuration(220).start();
         String av = act.getSharedPreferences(GitHubAuth.PREF, Context.MODE_PRIVATE).getString("avatar", "");
         if (!TextUtils.isEmpty(av)) {
-            try {
-                avatarIv.setImageBitmap(android.graphics.BitmapFactory.decodeFile(av));
-            } catch (Exception ignored) {}
+            try { avatarIv.setImageBitmap(BitmapFactory.decodeFile(av)); } catch (Exception ignored) {}
         }
-        String login = GitHubAuth.login(act);
-        titleTv.setText(TextUtils.isEmpty(login) ? "GitHub" : login);
-        if (GitHubAuth.token(act).isEmpty()) {
-            listBox.removeAllViews();
-            hintTv.setText("还没绑定 GitHub，先去右上角「账号」绑一下");
-        } else {
-            loadRepos();
-        }
+        if (listBox.getChildCount() == 0) searchRepos("");
     }
 
     public void hide() {
@@ -165,95 +220,338 @@ public class GhPanel {
                 }).start();
     }
 
-    private void loadRepos() {
-        final String tok = GitHubAuth.token(act);
-        if (tok.isEmpty()) return;
+    /* ---------- 搜索 ---------- */
+
+    private String queryFor(String kw) {
+        String base = kw;
+        switch (platform) {
+            case 1: base = base.isEmpty() ? "topic:android" : base + " topic:android"; break;
+            case 2: base = base.isEmpty() ? "topic:windows" : base + " topic:windows"; break;
+            case 3: base = base.isEmpty() ? "topic:macos" : base + " topic:macos"; break;
+            case 4: base = base.isEmpty() ? "topic:linux" : base + " topic:linux"; break;
+            case 5: base = base.isEmpty() ? "harmonyos" : base + " harmonyos"; break;
+            case 6: base = base.isEmpty() ? "topic:ios" : base + " topic:ios"; break;
+            default: if (base.isEmpty()) base = "stars:>1000";
+        }
+        return base;
+    }
+
+    private void searchRepos(final String kw) {
+        listBox.removeAllViews();
+        listBox.addView(tip("搜索中…"));
+        final String q = queryFor(kw);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String url = "https://api.github.com/search/repositories?q=" + enc(q)
+                            + "&sort=" + (platform == 0 && kw.isEmpty() ? "stars" : "stars")
+                            + "&order=desc&per_page=30";
+                    JSONObject o = jsonObject(url);
+                    JSONArray arr = o.optJSONArray("items");
+                    final List<JSONObject> list = new ArrayList<>();
+                    if (arr != null) for (int i = 0; i < arr.length(); i++) list.add(arr.getJSONObject(i));
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            listBox.removeAllViews();
+                            if (list.isEmpty()) { listBox.addView(tip("没有结果")); return; }
+                            listBox.addView(tip(PLATFORMS[platform] + " · " + list.size() + " 个"));
+                            for (JSONObject it : list) addCard(it);
+                        }
+                    });
+                } catch (Exception e) { err(e); }
+            }
+        }).start();
+    }
+
+    private void loadMine() {
+        if (GitHubAuth.token(act).isEmpty()) {
+            Toast.makeText(act, "先绑定 GitHub 再看自己的仓库", Toast.LENGTH_SHORT).show();
+            return;
+        }
         listBox.removeAllViews();
         listBox.addView(tip("加载中…"));
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    JSONArray arr = json("https://api.github.com/user/repos?per_page=40&sort=updated&affiliation=owner", tok);
-                    final List<JSONObject> repos = new ArrayList<>();
-                    for (int i = 0; i < arr.length(); i++) repos.add(arr.getJSONObject(i));
+                    JSONArray arr = jsonArray("https://api.github.com/user/repos?per_page=40&sort=updated&affiliation=owner");
+                    final List<JSONObject> list = new ArrayList<>();
+                    for (int i = 0; i < arr.length(); i++) list.add(arr.getJSONObject(i));
                     act.runOnUiThread(new Runnable() {
                         @Override public void run() {
                             listBox.removeAllViews();
-                            hintTv.setText("共 " + repos.size() + " 个仓库 · " + GitHubAuth.login(act));
-                            if (repos.isEmpty()) listBox.addView(tip("没有仓库"));
-                            for (JSONObject o : repos) addRepoRow(o);
+                            for (JSONObject it : list) addCard(it);
                         }
                     });
-                } catch (Exception e) {
-                    act.runOnUiThread(new Runnable() {
-                        @Override public void run() {
-                            listBox.removeAllViews();
-                            listBox.addView(tip("拉取失败：" + e.getClass().getSimpleName()));
-                        }
-                    });
-                }
+                } catch (Exception e) { err(e); }
             }
         }).start();
     }
 
-    private void addRepoRow(final JSONObject o) {
-        String name = o.optString("name");
-        String desc = o.optString("description");
+    /* ---------- 卡片 ---------- */
+
+    private void addCard(final JSONObject o) {
+        final String full = o.optString("full_name");
+        String desc = o.optString("description", "");
         int stars = o.optInt("stargazers_count");
-        boolean priv = o.optBoolean("private");
-        LinearLayout row = card();
-        TextView t1 = new TextView(act);
-        t1.setText((priv ? "🔒 " : "") + name + (stars > 0 ? "  ★" + stars : ""));
-        t1.setTextColor(Color.parseColor("#e6edf3"));
-        t1.setTextSize(13);
-        row.addView(t1);
-        if (!TextUtils.isEmpty(desc)) {
-            TextView t2 = new TextView(act);
-            t2.setText(desc);
-            t2.setTextColor(Color.parseColor("#8b98a8"));
-            t2.setTextSize(10);
-            t2.setPadding(0, dp(2), 0, 0);
-            row.addView(t2);
+        String lang = o.optString("language");
+        final String branch = TextUtils.isEmpty(o.optString("default_branch")) ? "main" : o.optString("default_branch");
+        String ownerAvatar = "";
+        JSONObject owner = o.optJSONObject("owner");
+        if (owner != null) ownerAvatar = owner.optString("avatar_url");
+
+        LinearLayout card = new LinearLayout(act);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.parseColor(CARD));
+        g.setCornerRadius(dp(18));
+        card.setBackground(g);
+        card.setPadding(dp(12), dp(12), dp(12), dp(10));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cp.setMargins(0, dp(5), 0, dp(5));
+        card.setLayoutParams(cp);
+
+        // 头部：图标 + 名称/作者
+        LinearLayout hr = new LinearLayout(act);
+        hr.setOrientation(LinearLayout.HORIZONTAL);
+        hr.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView icon = new ImageView(act);
+        icon.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        GradientDrawable ig = new GradientDrawable();
+        ig.setColor(Color.parseColor(CHIP));
+        ig.setCornerRadius(dp(12));
+        icon.setBackground(ig);
+        if (!TextUtils.isEmpty(ownerAvatar)) loadIcon(icon, ownerAvatar);
+        hr.addView(icon);
+
+        LinearLayout info = new LinearLayout(act);
+        info.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        ip.setMargins(dp(10), 0, dp(6), 0);
+        info.setLayoutParams(ip);
+
+        TextView nm = new TextView(act);
+        nm.setText(full.contains("/") ? full.substring(full.indexOf('/') + 1) : full);
+        nm.setTextColor(Color.parseColor(INK));
+        nm.setTextSize(15);
+        nm.setTypeface(Typeface.DEFAULT_BOLD);
+        nm.setSingleLine(true);
+        nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        info.addView(nm);
+
+        TextView sub = new TextView(act);
+        sub.setText("@" + (full.contains("/") ? full.substring(0, full.indexOf('/')) : "") + "  ◆  " + (TextUtils.isEmpty(lang) || "null".equals(lang) ? "—" : lang));
+        sub.setTextColor(Color.parseColor(SUB));
+        sub.setTextSize(11);
+        info.addView(sub);
+        hr.addView(info);
+
+        TextView star = pill("★" + fmt(stars), "#E7E7F5", ACCENT);
+        hr.addView(star);
+        card.addView(hr);
+
+        if (!TextUtils.isEmpty(desc) && !"null".equals(desc)) {
+            TextView d = new TextView(act);
+            d.setText(desc);
+            d.setTextColor(Color.parseColor("#3C3F47"));
+            d.setTextSize(12);
+            d.setPadding(0, dp(8), 0, dp(2));
+            d.setMaxLines(4);
+            d.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            card.addView(d);
         }
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { loadReleases(o.optString("full_name")); }
+
+        // 平台标签
+        LinearLayout chips = new LinearLayout(act);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setPadding(0, dp(8), 0, dp(8));
+        String[] plats = detectPlatforms(o);
+        for (String p : plats) {
+            TextView c = pill(p, CHIP, "#3C3F47");
+            LinearLayout.LayoutParams pcp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            pcp.setMargins(0, 0, dp(6), 0);
+            c.setLayoutParams(pcp);
+            chips.addView(c);
+        }
+        card.addView(chips);
+
+        // 底栏
+        View line = new View(act);
+        line.setBackgroundColor(Color.parseColor("#E3E4EC"));
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        lp2.setMargins(0, dp(2), 0, dp(6));
+        line.setLayoutParams(lp2);
+        card.addView(line);
+
+        LinearLayout foot = new LinearLayout(act);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        TextView meta = new TextView(act);
+        meta.setText("★ " + fmt(stars) + " stars   ·   " + daysAgo(o.optString("pushed_at")));
+        meta.setTextColor(Color.parseColor(SUB));
+        meta.setTextSize(11);
+        meta.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        foot.addView(meta);
+        TextView read = pill("浏览 ›", CHIP, INK);
+        foot.addView(read);
+        card.addView(foot);
+
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { browse(full, "", branch); }
         });
-        listBox.addView(row);
+        listBox.addView(card);
     }
 
-    private void loadReleases(final String full) {
-        final String tok = GitHubAuth.token(act);
-        listBox.removeAllViews();
-        TextView back = pill("← 返回仓库", "#1b2028", "#8b98a8");
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { loadRepos(); }
-        });
-        listBox.addView(back);
-        listBox.addView(tip("读取 Release…"));
+    private String[] detectPlatforms(JSONObject o) {
+        String lang = o.optString("language");
+        String name = o.optString("name", "").toLowerCase();
+        String desc = o.optString("description", "").toLowerCase();
+        List<String> ps = new ArrayList<>();
+        String topics = o.optJSONArray("topics") == null ? "" : o.optJSONArray("topics").toString().toLowerCase();
+        String all = (name + " " + desc + " " + topics).toLowerCase();
+        if (all.contains("android") || all.contains("apk") || all.contains("kotlin") || all.contains("f-droid") || all.contains("fdroid")) ps.add("Android");
+        if (all.contains("windows") || all.contains("win32") || all.contains("win64")) ps.add("Windows");
+        if (all.contains("macos") || all.contains("mac os") || all.contains("swift") || all.contains("darwin")) ps.add("macOS");
+        if (all.contains("linux") || all.contains("ubuntu") || all.contains("deb")) ps.add("Linux");
+        if (all.contains("鸿蒙") || all.contains("harmonyos") || all.contains("openharmony")) ps.add("HarmonyOS");
+        if (all.contains("ios") || all.contains("iphone") || all.contains("ipad")) ps.add("iOS");
+        if (ps.isEmpty()) {
+            if ("Java".equals(lang) || "Kotlin".equals(lang) || "Dart".equals(lang)) ps.add("Android");
+            else if ("C++".equals(lang) || "Rust".equals(lang) || "C".equals(lang) || "Go".equals(lang)) { ps.add("Windows"); ps.add("Linux"); }
+            else ps.add("通用");
+        }
+        return ps.toArray(new String[0]);
+    }
+
+    private void loadIcon(final ImageView iv, final String url) {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    JSONArray arr = json("https://api.github.com/repos/" + full + "/releases?per_page=6", tok);
-                    final JSONArray rel = arr;
+                    InputStream in = new URL(url).openStream();
+                    final Bitmap bm = BitmapFactory.decodeStream(in);
+                    in.close();
+                    if (bm == null) return;
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() { iv.setImageBitmap(bm); }
+                    });
+                } catch (Exception ignored) {}
+            }
+        }).start();
+    }
+
+    /* ---------- 文件树 ---------- */
+
+    private void browse(final String full, final String path, final String branch) {
+        curRepo = full; curPath = path; curBranch = branch;
+        listBox.removeAllViews();
+        listBox.addView(crumb(full, path));
+        listBox.addView(tip("读取目录…"));
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String raw = rawString("https://api.github.com/repos/" + full + "/contents/"
+                            + encPath(path) + "?ref=" + enc(branch));
                     act.runOnUiThread(new Runnable() {
                         @Override public void run() {
                             listBox.removeAllViews();
-                            TextView b = pill("← 返回仓库", "#1b2028", "#8b98a8");
-                            b.setOnClickListener(new View.OnClickListener() {
-                                @Override public void onClick(View v) { loadRepos(); }
-                            });
-                            listBox.addView(b);
-                            if (rel.length() == 0) { listBox.addView(tip("这个仓库没有 Release")); return; }
-                            for (int i = 0; i < rel.length(); i++) {
-                                try { addReleaseRow(full, rel.getJSONObject(i)); } catch (Exception ignored) {}
-                            }
+                            listBox.addView(crumb(full, path));
+                            try {
+                                if (raw.trim().startsWith("[")) {
+                                    JSONArray arr = new JSONArray(raw);
+                                    for (int i = 0; i < arr.length(); i++) addEntry(full, branch, arr.getJSONObject(i));
+                                } else {
+                                    addEntry(full, branch, new JSONObject(raw));
+                                }
+                            } catch (Exception e) { listBox.addView(tip("解析失败")); }
+                        }
+                    });
+                } catch (Exception e) { err(e); }
+            }
+        }).start();
+    }
+
+    private void addEntry(final String full, final String branch, JSONObject o) {
+        final String type = o.optString("type");
+        final String name = o.optString("name");
+        final String path = o.optString("path");
+        final long size = o.optLong("size");
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(10), dp(10), dp(10));
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.parseColor(CARD));
+        g.setCornerRadius(dp(12));
+        row.setBackground(g);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rp.setMargins(0, dp(3), 0, dp(3));
+        row.setLayoutParams(rp);
+
+        TextView n = new TextView(act);
+        n.setText(("dir".equals(type) ? "📁 " : "📄 ") + name + ("file".equals(type) && size > 0 ? "  " + human(size) : ""));
+        n.setTextColor("dir".equals(type) ? Color.parseColor(ACCENT) : Color.parseColor(INK));
+        n.setTextSize(12);
+        n.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(n);
+
+        if ("dir".equals(type)) {
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { browse(full, path, branch); }
+            });
+        } else {
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { openFile(full, path, branch, name, size); }
+            });
+        }
+        listBox.addView(row);
+    }
+
+    /* ---------- 文件查看 ---------- */
+
+    private void openFile(final String full, final String path, final String branch, final String name, final long size) {
+        String lower = name.toLowerCase();
+        boolean isImg = lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".gif") || lower.endsWith(".webp") || lower.endsWith(".bmp");
+        boolean isZip = lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".apk") || lower.endsWith(".aar");
+        boolean isDocx = lower.endsWith(".docx") || lower.endsWith(".xlsx") || lower.endsWith(".pptx") || lower.endsWith(".epub");
+        boolean isText = lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".json") || lower.endsWith(".xml")
+                || lower.endsWith(".java") || lower.endsWith(".kt") || lower.endsWith(".js") || lower.endsWith(".ts")
+                || lower.endsWith(".py") || lower.endsWith(".sh") || lower.endsWith(".c") || lower.endsWith(".h")
+                || lower.endsWith(".cpp") || lower.endsWith(".gradle") || lower.endsWith(".yml") || lower.endsWith(".yaml")
+                || lower.endsWith(".html") || lower.endsWith(".css") || lower.endsWith(".sql") || lower.endsWith(".ini")
+                || lower.endsWith(".cfg") || lower.endsWith(".toml") || lower.endsWith(".log") || lower.endsWith(".csv")
+                || size < 60 * 1024;
+
+        listBox.removeAllViews();
+        listBox.addView(crumb(full, path));
+
+        if (isImg) { showImage(full, path, branch); return; }
+        if (isZip) { showZip(full, path, branch, name); return; }
+        if (!isText && !isDocx) { notViewable(full, path, name, branch); return; }
+        listBox.addView(tip("读取中…"));
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    JSONObject o = jsonObject("https://api.github.com/repos/" + full + "/contents/" + encPath(path) + "?ref=" + enc(branch));
+                    String b64 = o.optString("content").replace("\n", "").replace("\r", "");
+                    byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                    String text = isDocx ? extractDocx(bytes) : new String(bytes, "UTF-8");
+                    final String body = text;
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            listBox.removeAllViews();
+                            listBox.addView(crumb(full, path));
+                            listBox.addView(readerBar(full, path, branch, name, body, false));
+                            listBox.addView(readerText(body));
                         }
                     });
                 } catch (Exception e) {
                     act.runOnUiThread(new Runnable() {
                         @Override public void run() {
                             listBox.removeAllViews();
-                            listBox.addView(tip("拉取失败：" + e.getClass().getSimpleName()));
+                            listBox.addView(crumb(full, path));
+                            listBox.addView(tip("读不出来（可能超 1MB），下载看"));
+                            listBox.addView(dlBtn(full, path, branch, name));
                         }
                     });
                 }
@@ -261,48 +559,202 @@ public class GhPanel {
         }).start();
     }
 
-    private void addReleaseRow(String full, JSONObject rel) throws Exception {
-        String tag = rel.optString("tag_name");
-        String rname = rel.optString("name");
-        JSONArray assets = rel.optJSONArray("assets");
-        LinearLayout box = card();
-        TextView t = new TextView(act);
-        t.setText(tag + (TextUtils.isEmpty(rname) || rname.equals(tag) ? "" : " · " + rname));
-        t.setTextColor(Color.parseColor("#7cc4ff"));
-        t.setTextSize(12);
-        box.addView(t);
-        if (assets != null) {
-            for (int i = 0; i < assets.length(); i++) {
-                final JSONObject a = assets.getJSONObject(i);
-                final String an = a.optString("name");
-                long size = a.optLong("size");
-                final String url = a.optString("browser_download_url");
-                LinearLayout ar = new LinearLayout(act);
-                ar.setOrientation(LinearLayout.HORIZONTAL);
-                ar.setGravity(Gravity.CENTER_VERTICAL);
-                ar.setPadding(0, dp(6), 0, 0);
-                TextView anTv = new TextView(act);
-                anTv.setText(an + "  (" + human(size) + ")");
-                anTv.setTextColor(Color.parseColor("#c9d4e0"));
-                anTv.setTextSize(11);
-                anTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-                ar.addView(anTv);
-                TextView dl = pill("下载", "#12324f", "#7cc4ff");
-                dl.setOnClickListener(new View.OnClickListener() {
-                    @Override public void onClick(View v) { download(url, an); }
-                });
-                ar.addView(dl);
-                box.addView(ar);
+    private View dlBtn(final String full, final String path, final String branch, final String name) {
+        TextView dl = pill("下载", ACCENT, "#FFFFFF");
+        dl.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                download("https://github.com/" + full + "/raw/" + branch + "/" + path, name);
             }
-        }
-        listBox.addView(box);
+        });
+        return dl;
     }
+
+    private View readerBar(final String full, final String path, final String branch, final String name, final String body, boolean isListing) {
+        LinearLayout bar = new LinearLayout(act);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setPadding(0, dp(4), 0, dp(6));
+        if (!isListing) {
+            TextView tr = pill("翻译成中文", ACCENT, "#FFFFFF");
+            tr.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { translate(body, name); }
+            });
+            bar.addView(tr);
+        }
+        TextView dl = pill("下载", CHIP, INK);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(dp(6), 0, 0, 0);
+        dl.setLayoutParams(p);
+        dl.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                download("https://github.com/" + full + "/raw/" + branch + "/" + path, name);
+            }
+        });
+        bar.addView(dl);
+        return bar;
+    }
+
+    private View readerText(String body) {
+        TextView tv = new TextView(act);
+        tv.setText(body.length() > 60000 ? body.substring(0, 60000) + "\n…（截断）" : body);
+        tv.setTextColor(Color.parseColor("#25262B"));
+        tv.setTextSize(10);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setLineSpacing(dp(2), 1.2f);
+        tv.setPadding(dp(8), dp(8), dp(8), dp(12));
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.parseColor(CARD));
+        g.setCornerRadius(dp(12));
+        tv.setBackground(g);
+        return tv;
+    }
+
+    private void showImage(final String full, final String path, final String branch) {
+        String url = "https://raw.githubusercontent.com/" + full + "/" + branch + "/" + path;
+        final String fu = MIRROR_PREFIX[mirrorSp.getSelectedItemPosition()] + url;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    InputStream in = new URL(fu).openStream();
+                    final Bitmap bm = BitmapFactory.decodeStream(in);
+                    in.close();
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (bm == null) { listBox.addView(tip("图片解码失败")); return; }
+                            ImageView iv = new ImageView(act);
+                            iv.setImageBitmap(bm);
+                            iv.setAdjustViewBounds(true);
+                            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                            listBox.addView(iv);
+                        }
+                    });
+                } catch (Exception e) { err(e); }
+            }
+        }).start();
+    }
+
+    private void showZip(final String full, final String path, final String branch, final String name) {
+        listBox.addView(tip("压缩包：在线列条目，下载后解压…"));
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String url = "https://github.com/" + full + "/raw/" + branch + "/" + path;
+                    InputStream in = new URL(MIRROR_PREFIX[mirrorSp.getSelectedItemPosition()] + url).openStream();
+                    java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(in);
+                    StringBuilder sb = new StringBuilder();
+                    int cnt = 0;
+                    java.util.zip.ZipEntry e;
+                    while ((e = z.getNextEntry()) != null && cnt < 300) {
+                        sb.append(e.isDirectory() ? "📁 " : "📄 ").append(e.getName())
+                                .append(e.getSize() > 0 ? "  " + human(e.getSize()) : "").append("\n");
+                        cnt++;
+                    }
+                    z.close(); in.close();
+                    final String listing = sb.toString();
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            listBox.addView(readerBar(full, path, branch, name, listing, true));
+                            listBox.addView(readerText(listing.isEmpty() ? "空包或无法解析" : listing));
+                        }
+                    });
+                } catch (Exception e) {
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() { notViewable(full, path, name, branch); }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void notViewable(String full, String path, String name, String branch) {
+        listBox.addView(tip("这个格式不便在线读，下载再看：" + name));
+        listBox.addView(dlBtn(full, path, branch, name));
+    }
+
+    private String extractDocx(byte[] bytes) throws Exception {
+        java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(bytes));
+        java.util.zip.ZipEntry e;
+        StringBuilder plain = new StringBuilder();
+        while ((e = z.getNextEntry()) != null) {
+            String n = e.getName();
+            if (!n.endsWith(".xml")) continue;
+            if (!(n.contains("word/document") || n.contains("sharedStrings") || n.contains("slide") || n.contains("content.xhtml"))) continue;
+            BufferedReader r = new BufferedReader(new InputStreamReader(z, "UTF-8"));
+            StringBuilder x = new StringBuilder();
+            String l;
+            while ((l = r.readLine()) != null) x.append(l);
+            plain.append(x.toString().replaceAll("<w:p[^>]*>", "\n").replaceAll("<[^>]+>", "")).append("\n");
+        }
+        z.close();
+        return plain.toString().replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                .replaceAll("(?m)^\\s*\\n", "").replaceAll("\n{3,}", "\n\n").trim();
+    }
+
+    /* ---------- 翻译 ---------- */
+
+    private void translate(final String text, final String name) {
+        if (text.trim().isEmpty()) return;
+        listBox.addView(tip("翻译中…（免费公共接口）"));
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String src = text.length() > 30000 ? text.substring(0, 30000) : text;
+                    StringBuilder out = new StringBuilder();
+                    for (int i = 0; i < src.length(); i += 1200) {
+                        out.append(gt(src.substring(i, Math.min(src.length(), i + 1200))));
+                    }
+                    final String res = out.toString();
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            listBox.removeAllViews();
+                            listBox.addView(crumb(curRepo, curPath));
+                            listBox.addView(tip("译文：" + name));
+                            listBox.addView(readerText(res));
+                            TextView back = pill("重开原文", CHIP, INK);
+                            back.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View v) { openFile(curRepo, curPath, curBranch, name, 1); }
+                            });
+                            listBox.addView(back);
+                        }
+                    });
+                } catch (Exception e) {
+                    act.runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            listBox.addView(tip("翻译失败：" + e.getClass().getSimpleName() + "，换网络再试"));
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private String gt(String q) throws Exception {
+        String u = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=" + enc(q);
+        HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
+        c.setRequestProperty("User-Agent", "Mozilla/5.0");
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(20000);
+        BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) sb.append(line);
+        br.close();
+        JSONArray arr = new JSONArray(sb.toString());
+        JSONArray segs = arr.getJSONArray(0);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < segs.length(); i++) {
+            JSONArray s = segs.optJSONArray(i);
+            if (s != null) out.append(s.optString(0));
+        }
+        return out.toString();
+    }
+
+    /* ---------- 下载 ---------- */
 
     private void download(String url, String name) {
         try {
             int idx = mirrorSp.getSelectedItemPosition();
-            String finalUrl = MIRROR_PREFIX[idx] + url;
-            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(finalUrl));
+            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(MIRROR_PREFIX[idx] + url));
             r.setTitle(name);
             r.setDescription(MIRROR_NAMES[idx]);
             r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
@@ -316,49 +768,129 @@ public class GhPanel {
         }
     }
 
+    /* ---------- 工具 ---------- */
+
+    private View crumb(final String full, final String path) {
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(act);
+        t.setText(full);
+        t.setTextColor(Color.parseColor(ACCENT));
+        t.setTextSize(12);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(t);
+        if (!TextUtils.isEmpty(path)) {
+            TextView p = new TextView(act);
+            p.setText("/" + path);
+            p.setTextColor(Color.parseColor(SUB));
+            p.setTextSize(10);
+            box.addView(p);
+        }
+        LinearLayout nav = new LinearLayout(act);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setPadding(0, dp(4), 0, dp(2));
+        TextView up = pill("← 上一级", CHIP, INK);
+        up.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String parent = path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : "";
+                browse(full, parent, curBranch);
+            }
+        });
+        nav.addView(up);
+        TextView home = pill("根目录", CHIP, INK);
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p2.setMargins(dp(6), 0, 0, 0);
+        home.setLayoutParams(p2);
+        home.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { browse(full, "", curBranch); }
+        });
+        nav.addView(home);
+        box.addView(nav);
+        return box;
+    }
+
+    private String encPath(String path) {
+        if (TextUtils.isEmpty(path)) return "";
+        String[] parts = path.split("/");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) sb.append('/');
+            sb.append(enc(parts[i]));
+        }
+        return sb.toString();
+    }
+
+    private static String enc(String s) {
+        try { return URLEncoder.encode(s, "UTF-8"); } catch (Exception e) { return s; }
+    }
+
     private static String human(long b) {
-        if (b > 1024L * 1024L) return String.format("%.1f MB", b / 1048576.0);
+        if (b > 1048576L) return String.format("%.1f MB", b / 1048576.0);
         if (b > 1024L) return String.format("%.0f KB", b / 1024.0);
         return b + " B";
     }
 
-    private JSONArray json(String url, String tok) throws Exception {
+    private static String fmt(int n) {
+        if (n >= 1000) return String.format("%.0fk", n / 1000.0);
+        return String.valueOf(n);
+    }
+
+    private static String daysAgo(String iso) {
+        if (TextUtils.isEmpty(iso)) return "—";
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'");
+            f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            long t = f.parse(iso.substring(0, 19) + "Z").getTime();
+            long d = (System.currentTimeMillis() - t) / 86400000L;
+            if (d <= 0) return "今天";
+            if (d < 30) return d + " 天前";
+            if (d < 365) return (d / 30) + " 个月前";
+            return (d / 365) + " 年前";
+        } catch (Exception e) { return "—"; }
+    }
+
+    private void err(final Exception e) {
+        act.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                listBox.removeAllViews();
+                String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                if (m.contains("403")) m = "GitHub 限流了（未登录配额小），等一会或先绑账号";
+                if (m.contains("404")) m = "404：路径或分支不对";
+                listBox.addView(tip("出错了：" + m));
+            }
+        });
+    }
+
+    private String rawString(String url) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        String tok = GitHubAuth.token(act);
+        if (!TextUtils.isEmpty(tok)) c.setRequestProperty("Authorization", "Bearer " + tok);
         c.setRequestProperty("Accept", "application/vnd.github+json");
-        c.setRequestProperty("Authorization", "Bearer " + tok);
         c.setRequestProperty("User-Agent", "jingping");
         c.setConnectTimeout(15000);
         c.setReadTimeout(20000);
-        InputStream in = c.getResponseCode() >= 400 ? c.getErrorStream() : c.getInputStream();
+        int code = c.getResponseCode();
+        InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
         BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
         StringBuilder sb = new StringBuilder();
         String line;
         while ((line = r.readLine()) != null) sb.append(line);
         r.close();
-        return new JSONArray(sb.toString());
+        if (code >= 400) throw new Exception("HTTP " + code);
+        return sb.toString();
     }
+
+    private JSONObject jsonObject(String url) throws Exception { return new JSONObject(rawString(url)); }
+
+    private JSONArray jsonArray(String url) throws Exception { return new JSONArray(rawString(url)); }
 
     private TextView tip(String s) {
         TextView t = new TextView(act);
         t.setText(s);
-        t.setTextColor(Color.parseColor("#8b98a8"));
+        t.setTextColor(Color.parseColor(SUB));
         t.setTextSize(11);
         t.setPadding(dp(4), dp(10), 0, dp(4));
         return t;
-    }
-
-    private LinearLayout card() {
-        LinearLayout l = new LinearLayout(act);
-        l.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(Color.parseColor("#161b22"));
-        g.setCornerRadius(dp(8));
-        l.setBackground(g);
-        l.setPadding(dp(10), dp(8), dp(10), dp(8));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.setMargins(0, dp(4), 0, dp(4));
-        l.setLayoutParams(p);
-        return l;
     }
 
     private TextView pill(String text, String bg, String fg) {
@@ -368,9 +900,9 @@ public class GhPanel {
         t.setTextSize(11);
         GradientDrawable g = new GradientDrawable();
         g.setColor(Color.parseColor(bg));
-        g.setCornerRadius(dp(6));
+        g.setCornerRadius(dp(16));
         t.setBackground(g);
-        t.setPadding(dp(10), dp(4), dp(10), dp(4));
+        t.setPadding(dp(12), dp(5), dp(12), dp(5));
         return t;
     }
 
