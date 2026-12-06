@@ -44,10 +44,11 @@
             android:textSize="22sp" />
 
         <TextView
+            android:id="@+id/tv_title"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="镜屏 MirrorCast"
+            android:text="镜屏"
             android:textColor="#e6edf3"
             android:textSize="17sp"
             android:textStyle="bold" />

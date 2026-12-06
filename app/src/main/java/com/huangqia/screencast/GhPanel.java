@@ -1051,31 +1051,36 @@ public class GhPanel {
         }
     }
 
-    /** Shizuku / ADB 授权下静默安装 */
+    /** Shizuku / ADB 授权下静默安装：不校验权限布尔值，直接尝试并回读真实输出 */
     private boolean adbInstall(File f) {
         try {
-            if (!rikka.shizuku.Shizuku.pingBinder()) {
-                Toast.makeText(act, "Shizuku 没跑，正在退回其它方式", Toast.LENGTH_SHORT).show();
-                return false;
-            }
+            if (!rikka.shizuku.Shizuku.pingBinder()) return false;
             if (rikka.shizuku.Shizuku.checkSelfPermission() != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                rikka.shizuku.Shizuku.requestPermission(1001);
-                Toast.makeText(act, "去 Shizuku 里给镜屏授权，然后再点下载", Toast.LENGTH_LONG).show();
-                return false;
+                try { rikka.shizuku.Shizuku.requestPermission(1001); } catch (Throwable ignored) {}
             }
             Process p = rikka.shizuku.Shizuku.newProcess(
-                    new String[]{"pm", "install", "-r", f.getAbsolutePath()}, null, null);
-            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
+                    new String[]{"sh", "-c", "pm install -r --user 0 " + f.getAbsolutePath()}, null, null);
             StringBuilder log = new StringBuilder();
-            String l;
-            while ((l = r.readLine()) != null) log.append(l).append('\n');
-            r.close();
+            try {
+                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
+                String l;
+                while ((l = r.readLine()) != null) log.append(l).append(' ');
+                r.close();
+            } catch (Throwable ignored) {}
+            try {
+                java.io.BufferedReader er = new java.io.BufferedReader(new java.io.InputStreamReader(p.getErrorStream()));
+                String l;
+                while ((l = er.readLine()) != null) log.append(l).append(' ');
+                er.close();
+            } catch (Throwable ignored) {}
             int code = p.waitFor();
-            boolean ok = code == 0 || log.toString().contains("Success");
-            Toast.makeText(act, ok ? "ADB 静默安装成功：" + f.getName() : "ADB 安装失败：" + log,
+            String out = log.toString().trim();
+            boolean ok = code == 0 || out.contains("Success");
+            Toast.makeText(act, ok ? "ADB 静默安装成功" : ("ADB 输出：" + (out.isEmpty() ? ("exit " + code) : out)),
                     ok ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
             return ok;
         } catch (Throwable e) {
+            Toast.makeText(act, "ADB 调用异常：" + e.getClass().getSimpleName(), Toast.LENGTH_SHORT).show();
             return false;
         }
     }

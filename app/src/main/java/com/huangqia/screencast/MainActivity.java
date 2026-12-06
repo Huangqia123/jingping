@@ -122,7 +122,7 @@ public class MainActivity extends AppCompatActivity {
         });
         try {
             String vn = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            setTitle("镜屏 MirrorCast · " + vn);
+            ((TextView) findViewById(R.id.tv_title)).setText("镜屏 MirrorCast · " + vn);
         } catch (Exception ignored) {}
         findViewById(R.id.btn_gh).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { ghPanel.show(); }
@@ -175,6 +175,8 @@ public class MainActivity extends AppCompatActivity {
         nickTv = findViewById(R.id.nickname);
         loadProfile();
         buildMyAvatar();
+        ensureGhAvatar();
+        autoRepairGhAvatar();
         if (myName.isEmpty()) {
             ui.postDelayed(new Runnable() { @Override public void run() { setupAccount(true); } }, 200);
         }
@@ -274,6 +276,62 @@ public class MainActivity extends AppCompatActivity {
         showAvatar();
     }
 
+    /** 绑了 GitHub 但本地头像丢了/是字母头像时，用 token 重新拉一次真实头像 */
+    private void ensureGhAvatar() {
+        final String tok = GitHubAuth.token(this);
+        if (tok.isEmpty()) return;
+        java.io.File f = new java.io.File(getFilesDir(), "avatar_gh.jpg");
+        if (f.exists() && f.length() > 10 * 1024) {
+            if (TextUtils.isEmpty(avatarFile) || !new java.io.File(avatarFile).exists()) {
+                avatarFile = f.getAbsolutePath();
+                getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("avatar", avatarFile).apply();
+                showAvatar();
+                buildMyAvatar();
+            }
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                            new java.net.URL("https://api.github.com/user").openConnection();
+                    c.setRequestProperty("Authorization", "Bearer " + tok);
+                    c.setRequestProperty("User-Agent", "jingping");
+                    java.io.BufferedReader br = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(c.getInputStream(), "UTF-8"));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    br.close();
+                    org.json.JSONObject u = new org.json.JSONObject(sb.toString());
+                    String url = u.optString("avatar_url");
+                    String login = u.optString("login");
+                    if (url.isEmpty()) return;
+                    java.net.HttpURLConnection ic = (java.net.HttpURLConnection)
+                            new java.net.URL(url).openConnection();
+                    ic.setRequestProperty("User-Agent", "jingping");
+                    java.io.InputStream in = ic.getInputStream();
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(f);
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    out.close(); in.close();
+                    avatarFile = f.getAbsolutePath();
+                    if (!TextUtils.isEmpty(login)) myName = login;
+                    getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                            .putString("avatar", avatarFile)
+                            .putString("nick", myName).apply();
+                    runOnUiThread(new Runnable() { @Override public void run() {
+                        nickTv.setText(myName);
+                        showAvatar();
+                        buildMyAvatar();
+                        renderHistory();
+                    }});
+                } catch (Exception ignored) {}
+            }
+        }).start();
+    }
+
     private void showAvatar() {
         try {
             if (!avatarFile.isEmpty() && new java.io.File(avatarFile).exists()) {
@@ -303,13 +361,85 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean avatarUsable() {
+        try {
+            return !avatarFile.isEmpty() && new java.io.File(avatarFile).exists()
+                    && BitmapFactory.decodeFile(avatarFile) != null;
+        } catch (Exception e) { return false; }
+    }
+
+    private void autoRepairGhAvatar() {
+        if (GitHubAuth.token(this).isEmpty()) return;
+        if (avatarUsable()) return;
+        refreshGhAvatar(false);
+    }
+
+    private void refreshGhAvatar(final boolean loud) {
+        final String tok = GitHubAuth.token(this);
+        if (tok.isEmpty()) { if (loud) Toast.makeText(this, "先登录 GitHub", Toast.LENGTH_SHORT).show(); return; }
+        if (loud) Toast.makeText(this, "正在重新拉取头像…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                            new URL("https://api.github.com/user").openConnection();
+                    c.setRequestProperty("Authorization", "Bearer " + tok);
+                    c.setRequestProperty("Accept", "application/vnd.github+json");
+                    c.setRequestProperty("User-Agent", "jingping");
+                    c.setConnectTimeout(15000); c.setReadTimeout(20000);
+                    java.io.BufferedReader r = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(c.getInputStream(), "UTF-8"));
+                    StringBuilder sb = new StringBuilder(); String l;
+                    while ((l = r.readLine()) != null) sb.append(l);
+                    r.close();
+                    org.json.JSONObject u = new org.json.JSONObject(sb.toString());
+                    final String nick = u.optString("login", myName);
+                    String avUrl = u.optString("avatar_url");
+                    if (avUrl.contains("?")) avUrl += "&s=200"; else avUrl += "?s=200";
+
+                    java.net.HttpURLConnection ac = (java.net.HttpURLConnection) new URL(avUrl).openConnection();
+                    ac.setRequestProperty("User-Agent", "jingping");
+                    ac.setConnectTimeout(15000); ac.setReadTimeout(25000);
+                    java.io.InputStream in = ac.getInputStream();
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192]; int n;
+                    while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                    in.close();
+                    final byte[] bytes = bos.toByteArray();
+                    android.graphics.Bitmap bm = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    if (bm == null) throw new Exception("非图片响应 " + bytes.length + "B");
+
+                    java.io.File f = new java.io.File(getFilesDir(), "avatar_gh_img");
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(f);
+                    out.write(bytes); out.close();
+                    avatarFile = f.getAbsolutePath();
+                    myName = nick;
+                    getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                            .putString("avatar", avatarFile).putString("nick", myName).apply();
+                    runOnUiThread(new Runnable() { @Override public void run() {
+                        nickTv.setText(myName);
+                        showAvatar();
+                        buildMyAvatar();
+                        renderHistory();
+                        if (loud) Toast.makeText(MainActivity.this, "头像已更新为 GitHub 头像", Toast.LENGTH_SHORT).show();
+                    }});
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() { @Override public void run() {
+                        if (loud) Toast.makeText(MainActivity.this, "拉取失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                    }});
+                }
+            }
+        }).start();
+    }
+
     private void accountCenter() {
         new AlertDialog.Builder(this)
                 .setTitle("账号")
-                .setItems(new CharSequence[]{"本地账号（改名 / 换头像）", "GitHub 账号（登录获取头像）", "退出 GitHub 账号"}, new DialogInterface.OnClickListener() {
+                .setItems(new CharSequence[]{"本地账号（改名 / 换头像）", "GitHub 账号（登录获取头像）", "重新拉取 GitHub 头像", "退出 GitHub 账号"}, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         if (which == 0) setupAccount(false);
                         else if (which == 1) githubLogin();
+                        else if (which == 2) refreshGhAvatar(true);
                         else {
                             getSharedPreferences(PREF, MODE_PRIVATE).edit()
                                     .remove("gh_token").remove("gh_login").apply();
@@ -346,7 +476,8 @@ public class MainActivity extends AppCompatActivity {
                 new Thread(new Runnable() {
                     @Override public void run() {
                         try {
-                            java.io.InputStream in = new URL(avatarUrl).openStream();
+                            java.io.InputStream in = openAvatar(avatarUrl);
+                            if (in == null) throw new Exception("头像全部通道都失败");
                             java.io.File f = new java.io.File(getFilesDir(), "avatar_gh.jpg");
                             java.io.FileOutputStream out = new java.io.FileOutputStream(f);
                             byte[] buf = new byte[8192];
@@ -808,6 +939,27 @@ public class MainActivity extends AppCompatActivity {
         }
         chatList.addView(row);
         scrollToBottom();
+    }
+
+    /** 头像下载：先直连，失败走 images.weserv.nl 代理（国内 avatars.githubusercontent.com 常被墙） */
+    private java.io.InputStream openAvatar(String url) {
+        String[] tries = new String[]{
+                url,
+                "https://images.weserv.nl/?url=" + url.replace("https://", "").replace("http://", "") + "&w=200&h=200&fit=cover",
+                "https://wsrv.nl/?url=" + url.replace("https://", "").replace("http://", "") + "&w=200&h=200&fit=cover"
+        };
+        for (String u : tries) {
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) jingping");
+                c.setRequestProperty("Accept", "image/*");
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
+                c.setInstanceFollowRedirects(true);
+                if (c.getResponseCode() == 200) return c.getInputStream();
+            } catch (Exception ignored) {}
+        }
+        return null;
     }
 
     @Override
