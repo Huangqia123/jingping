@@ -50,7 +50,9 @@ import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.List;
@@ -944,7 +946,21 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean renderPending = false;
+
+    /** 外部一律走这里：250ms 内多次触发只渲染一次 */
     private void renderHistory() {
+        if (renderPending) return;
+        renderPending = true;
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                renderPending = false;
+                doRenderHistory();
+            }
+        }, 250);
+    }
+
+    private void doRenderHistory() {
         final int token = ++renderToken;
         chatList.removeAllViews();
         new Thread(new Runnable() {
@@ -961,23 +977,43 @@ public class MainActivity extends AppCompatActivity {
         }).start();
     }
 
-    /** 一条一条来，每批几行就让出主线程，避免一次性堆几十张图 */
+    /** 一批 5 条：解码在后台线程做，主线程只负责拼 View（CPU 抢主线程才会 ANR） */
     private void addChunk(final List<ChatStore.Msg> all, final int from, final int token) {
         if (token != renderToken) return;
-        int end = Math.min(all.size(), from + 5);
-        for (int i = from; i < end; i++) {
-            try { addBubble(all.get(i)); } catch (Throwable ignored) {}
-        }
-        if (end < all.size()) {
-            ui.postDelayed(new Runnable() {
-                @Override public void run() { addChunk(all, end, token); }
-            }, 30);
-        } else {
-            scrollToBottom();
-        }
+        final int end = Math.min(all.size(), from + 5);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final Map<String, Bitmap> cache = new HashMap<>();
+                for (int i = from; i < end; i++) {
+                    ChatStore.Msg m = all.get(i);
+                    try {
+                        if ("img".equals(m.kind)) {
+                            Bitmap b = decodeB64(m.body, dp(200));
+                            if (b != null) cache.put("i" + m.ts, b);
+                        }
+                        if (m.av != null && m.av.length() > 10) {
+                            Bitmap a = decodeB64(m.av, dp(30));
+                            if (a != null) cache.put("a" + m.ts, a);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (token != renderToken) return;
+                        for (int i = from; i < end; i++) {
+                            try { addBubble(all.get(i), cache); } catch (Throwable ignored) {}
+                        }
+                        if (end < all.size()) addChunk(all, end, token);
+                        else scrollToBottom();
+                    }
+                });
+            }
+        }).start();
     }
 
-    private void addBubble(ChatStore.Msg m) {
+    private void addBubble(ChatStore.Msg m) { addBubble(m, null); }
+
+    private void addBubble(ChatStore.Msg m, Map<String, Bitmap> pre) {
         boolean mine = "out".equals(m.dir);
         String who = (m.who == null || m.who.isEmpty()) ? (mine ? ("软件_" + myName) : "对方") : m.who;
 
@@ -995,7 +1031,8 @@ public class MainActivity extends AppCompatActivity {
         nameTag.setGravity(mine ? Gravity.END : Gravity.START);
         nameTag.setPadding(6, 2, 6, 2);
 
-        Bitmap avBm = decodeB64(m.av, dp(30));
+        Bitmap avBm = pre != null ? pre.get("a" + m.ts) : null;
+        if (avBm == null) avBm = decodeB64(m.av, dp(30));
         if (avBm == null) avBm = letterAvatar(who);
 
         ImageView avView = new ImageView(this);
@@ -1020,7 +1057,8 @@ public class MainActivity extends AppCompatActivity {
         if ("img".equals(m.kind)) {
             try {
                 final String full64 = m.body;
-                Bitmap bmp = decodeB64(full64, dp(200));
+                Bitmap bmp = pre != null ? pre.get("i" + m.ts) : null;
+                if (bmp == null) bmp = decodeB64(full64, dp(200));
                 if (bmp != null) {
                     ImageView iv = new ImageView(this);
                     int w = dp(200);
