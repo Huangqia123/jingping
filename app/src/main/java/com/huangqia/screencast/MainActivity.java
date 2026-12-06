@@ -306,10 +306,15 @@ public class MainActivity extends AppCompatActivity {
     private void accountCenter() {
         new AlertDialog.Builder(this)
                 .setTitle("账号")
-                .setItems(new CharSequence[]{"本地账号（改名 / 换头像）", "GitHub 账号（登录获取头像）"}, new DialogInterface.OnClickListener() {
+                .setItems(new CharSequence[]{"本地账号（改名 / 换头像）", "GitHub 账号（登录获取头像）", "退出 GitHub 账号"}, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         if (which == 0) setupAccount(false);
-                        else githubLogin();
+                        else if (which == 1) githubLogin();
+                        else {
+                            getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                                    .remove("gh_token").remove("gh_login").apply();
+                            Toast.makeText(MainActivity.this, "已退出 GitHub，本地账号保留，浏览照旧", Toast.LENGTH_LONG).show();
+                        }
                     }
                 })
                 .setNegativeButton("取消", null)

@@ -68,6 +68,7 @@ public class GhPanel {
     private String curRepo = "";
     private String curPath = "";
     private String curBranch = "main";
+    private String lastQuery = "";
 
     public GhPanel(Activity a, ViewGroup root) {
         act = a;
@@ -102,6 +103,24 @@ public class GhPanel {
         tp.setMargins(dp(8), 0, 0, 0);
         title.setLayoutParams(tp);
         head.addView(title);
+
+        TextView logout = pill("退出账号", CHIP, "#C0453D");
+        logout.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (GitHubAuth.token(act).isEmpty()) {
+                    Toast.makeText(act, "当前本来就没登录", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                act.getSharedPreferences(GitHubAuth.PREF, Context.MODE_PRIVATE).edit()
+                        .remove("gh_token").remove("gh_login").apply();
+                Toast.makeText(act, "已退出 GitHub，仍可正常浏览（只是没账号权限）", Toast.LENGTH_LONG).show();
+                searchRepos(lastQuery);
+            }
+        });
+        LinearLayout.LayoutParams lo = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lo.setMargins(0, 0, dp(6), 0);
+        logout.setLayoutParams(lo);
+        head.addView(logout);
 
         TextView close = pill("关闭", CHIP, SUB);
         close.setOnClickListener(new View.OnClickListener() {
@@ -236,9 +255,14 @@ public class GhPanel {
         return base;
     }
 
+    private void backToStore() {
+        searchRepos(lastQuery);
+    }
+
     private void searchRepos(final String kw) {
+        lastQuery = kw;
         listBox.removeAllViews();
-        listBox.addView(tip("搜索中…"));
+        addLoading("正在检索仓库…");
         final String q = queryFor(kw);
         new Thread(new Runnable() {
             @Override public void run() {
@@ -269,7 +293,7 @@ public class GhPanel {
             return;
         }
         listBox.removeAllViews();
-        listBox.addView(tip("加载中…"));
+        addLoading("正在加载…");
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
@@ -447,7 +471,7 @@ public class GhPanel {
         listBox.removeAllViews();
         listBox.addView(crumb(full, ""));
         listBox.addView(tabRow(full, branch));
-        listBox.addView(tip("读取 Release…"));
+        addLoading("正在读取发布版本…");
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
@@ -490,7 +514,15 @@ public class GhPanel {
         LinearLayout row = new LinearLayout(act);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(4), 0, dp(4));
+        TextView back = pill("← 商店", CHIP, INK);
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { backToStore(); }
+        });
+        row.addView(back);
+        LinearLayout.LayoutParams pb = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pb.setMargins(dp(6), 0, 0, 0);
         TextView rel = pill("发布版本", ACCENT, "#FFFFFF");
+        rel.setLayoutParams(pb);
         rel.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { openRepo(full, branch); }
         });
@@ -577,7 +609,7 @@ public class GhPanel {
         curRepo = full; curPath = path; curBranch = branch;
         listBox.removeAllViews();
         listBox.addView(crumb(full, path));
-        listBox.addView(tip("读取目录…"));
+        addLoading("正在读取目录…");
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
@@ -659,7 +691,7 @@ public class GhPanel {
         if (isImg) { showImage(full, path, branch); return; }
         if (isZip) { showZip(full, path, branch, name); return; }
         if (!isText && !isDocx) { notViewable(full, path, name, branch); return; }
-        listBox.addView(tip("读取中…"));
+        addLoading("正在读取文件…");
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
@@ -765,7 +797,7 @@ public class GhPanel {
     }
 
     private void showZip(final String full, final String path, final String branch, final String name) {
-        listBox.addView(tip("压缩包：在线列条目，下载后解压…"));
+        addLoading("正在解析压缩包…");
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
@@ -1014,6 +1046,29 @@ public class GhPanel {
     private JSONObject jsonObject(String url) throws Exception { return new JSONObject(rawString(url)); }
 
     private JSONArray jsonArray(String url) throws Exception { return new JSONArray(rawString(url)); }
+
+    private void addLoading(String label) {
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(0, dp(18), 0, dp(8));
+        LoadingView lv = new LoadingView(act);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(46), dp(46));
+        lv.setLayoutParams(lp);
+        box.addView(lv);
+        WaveBar wb = new WaveBar(act);
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20));
+        wp.setMargins(dp(16), dp(10), dp(16), dp(4));
+        wb.setLayoutParams(wp);
+        box.addView(wb);
+        TextView t = new TextView(act);
+        t.setText(label);
+        t.setTextColor(Color.parseColor(SUB));
+        t.setTextSize(11);
+        t.setGravity(Gravity.CENTER);
+        box.addView(t);
+        listBox.addView(box);
+    }
 
     private TextView tip(String s) {
         TextView t = new TextView(act);
