@@ -25,6 +25,13 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.ArrayAdapter;
+import android.widget.ProgressBar;
+import android.widget.HorizontalScrollView;
+import android.os.Handler;
+import android.os.Looper;
+import java.io.File;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -69,6 +76,10 @@ public class GhPanel {
     private String curPath = "";
     private String curBranch = "main";
     private String lastQuery = "";
+    private final LinearLayout dlBox;
+    private final Handler uiH = new Handler(Looper.getMainLooper());
+    private final Map<Long, Object[]> dls = new LinkedHashMap<>();
+    private boolean polling = false;
 
     public GhPanel(Activity a, ViewGroup root) {
         act = a;
@@ -187,6 +198,10 @@ public class GhPanel {
         });
         mrow.addView(mine);
         panel.addView(mrow);
+
+        dlBox = new LinearLayout(act);
+        dlBox.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(dlBox);
 
         ScrollView sv = new ScrollView(act);
         listBox = new LinearLayout(act);
@@ -924,10 +939,156 @@ public class GhPanel {
             r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
             r.setAllowedOverMetered(true);
             DownloadManager dm = (DownloadManager) act.getSystemService(Context.DOWNLOAD_SERVICE);
-            dm.enqueue(r);
+            long id = dm.enqueue(r);
             Toast.makeText(act, "开始下载：" + name + "（" + MIRROR_NAMES[idx] + "）", Toast.LENGTH_SHORT).show();
+            addDlRow(id, name);
+            startPolling();
         } catch (Exception e) {
             Toast.makeText(act, "下载失败：" + e.getClass().getSimpleName(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /* ---------- 下载进度 / 自动安装 ---------- */
+
+    private void addDlRow(final long id, final String name) {
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.parseColor(CARD));
+        g.setCornerRadius(dp(14));
+        row.setBackground(g);
+        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rp.setMargins(0, 0, 0, dp(6));
+        row.setLayoutParams(rp);
+
+        LinearLayout top = new LinearLayout(act);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView nm = new TextView(act);
+        nm.setText(name);
+        nm.setTextColor(Color.parseColor(INK));
+        nm.setTextSize(12);
+        nm.setSingleLine(true);
+        nm.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        nm.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        top.addView(nm);
+
+        TextView st = new TextView(act);
+        st.setText("0%");
+        st.setTextColor(Color.parseColor(SUB));
+        st.setTextSize(11);
+        top.addView(st);
+        row.addView(top);
+
+        ProgressBar pb = new ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(100);
+        pb.setProgress(0);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        pp.setMargins(0, dp(6), 0, 0);
+        pb.setLayoutParams(pp);
+        row.addView(pb);
+
+        dlBox.addView(row);
+        dls.put(id, new Object[]{name, row, pb, st});
+    }
+
+    private void startPolling() {
+        if (polling) return;
+        polling = true;
+        uiH.post(new Runnable() {
+            @Override public void run() {
+                if (dls.isEmpty()) { polling = false; return; }
+                DownloadManager dm = (DownloadManager) act.getSystemService(Context.DOWNLOAD_SERVICE);
+                java.util.Iterator<Map.Entry<Long, Object[]>> it = dls.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map.Entry<Long, Object[]> e = it.next();
+                    long id = e.getKey();
+                    Object[] v = e.getValue();
+                    String name = (String) v[0];
+                    ProgressBar pb = (ProgressBar) v[2];
+                    TextView st = (TextView) v[3];
+                    try {
+                        android.database.Cursor c = dm.query(new DownloadManager.Query().setFilterById(id));
+                        if (c == null) { it.remove(); continue; }
+                        if (c.moveToFirst()) {
+                            int status = c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS));
+                            long done = c.getLong(c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                            long total = c.getLong(c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                            if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING) {
+                                int pct = total > 0 ? (int) (done * 100 / total) : 0;
+                                pb.setProgress(pct);
+                                st.setText(pct + "%  ·  " + human(done) + " / " + (total > 0 ? human(total) : "?"));
+                            } else if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                pb.setProgress(100);
+                                st.setText("完成");
+                                it.remove();
+                                onDlDone(name);
+                            } else if (status == DownloadManager.STATUS_FAILED) {
+                                st.setText("失败");
+                                st.setTextColor(Color.parseColor("#C0453D"));
+                                it.remove();
+                            }
+                        }
+                        c.close();
+                    } catch (Exception ex) { it.remove(); }
+                }
+                if (!dls.isEmpty()) uiH.postDelayed(this, 700);
+                else polling = false;
+            }
+        });
+    }
+
+    private void onDlDone(String name) {
+        File f = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), name);
+        if (name.toLowerCase().endsWith(".apk")) {
+            Toast.makeText(act, "下载完成，准备安装…（需允许「安装未知应用」）", Toast.LENGTH_LONG).show();
+            uiH.postDelayed(new Runnable() {
+                @Override public void run() { installApk(f); }
+            }, 600);
+        } else {
+            Toast.makeText(act, "已保存到 Download/" + name, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private boolean hasRoot() {
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "id"});
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
+            String line = r.readLine();
+            r.close();
+            p.waitFor();
+            return line != null && line.contains("uid=0");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void installApk(File f) {
+        if (!f.exists()) { Toast.makeText(act, "文件不存在：" + f.getName(), Toast.LENGTH_SHORT).show(); return; }
+        // 有 root 直接静默装，没 root 走系统安装界面
+        if (hasRoot()) {
+            try {
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "pm install -r " + f.getAbsolutePath()});
+                int code = p.waitFor();
+                if (code == 0) { Toast.makeText(act, "已静默安装：" + f.getName(), Toast.LENGTH_SHORT).show(); return; }
+            } catch (Exception ignored) {}
+        }
+        try {
+            android.content.pm.PackageManager pm = act.getPackageManager();
+            android.content.pm.PackageInfo pi = pm.getPackageArchiveInfo(f.getAbsolutePath(), 0);
+            android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(
+                    act, act.getPackageName() + ".fileprovider", f);
+            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            act.startActivity(i);
+            if (pi != null) {
+                Toast.makeText(act, "开始安装：" + pi.packageName, Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(act, "打不开安装器：" + e.getClass().getSimpleName() + "，去 Download 目录手动装", Toast.LENGTH_LONG).show();
         }
     }
 
