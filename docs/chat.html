@@ -127,12 +127,13 @@ function handle(raw){
 }
 
 function fnv8(str){
+  // 必须用 Math.imul 做 32 位乘法：用 double 相乘会超过 2^53 丢精度，算出的盐和 App 对不上
   let h = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i) & 0xff;
-    h = (h >>> 0) * 0x01000193 % 4294967296;
+    h = (h ^ (str.charCodeAt(i) & 0xff)) >>> 0;
+    h = Math.imul(h, 0x01000193) >>> 0;
   }
-  return (h >>> 0).toString(16).padStart(8, '0');
+  return h.toString(16).padStart(8, '0');
 }
 
 /* 房间键 = 房间号 + 口令盐（与 App 端一致），没口令就是房间号本身 */
@@ -177,8 +178,17 @@ function connect(){
   $('go').disabled = true;
   $('state').textContent = '连接中…';
   client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
-    clientId: myId, clean: true, reconnectPeriod: 3000, connectTimeout: 8000
+    clientId: myId, clean: true, reconnectPeriod: 3000, connectTimeout: 6000
   });
+  const t0 = Date.now();
+  const watchdog = setInterval(() => {
+    if (client && client.connected) { clearInterval(watchdog); return; }
+    if (Date.now() - t0 > 12000) {
+      clearInterval(watchdog);
+      $('go').disabled = false;
+      $('state').textContent = '连不上中继：检查网络，或换个浏览器再试（房间 ' + ch + '）';
+    }
+  }, 1000);
   client.on('connect', () => {
     $('go').disabled = false;
     $('state').textContent = '已连接 · dbt/msg/' + ch;
