@@ -28,6 +28,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
@@ -51,6 +52,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.net.URL;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -139,11 +141,12 @@ public class MainActivity extends AppCompatActivity {
         avatar = findViewById(R.id.avatar);
         nickTv = findViewById(R.id.nickname);
         loadProfile();
+        buildMyAvatar();
         if (myName.isEmpty()) {
             ui.postDelayed(new Runnable() { @Override public void run() { setupAccount(true); } }, 200);
         }
         findViewById(R.id.edit_profile).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { editProfile(); }
+            @Override public void onClick(View v) { accountCenter(); }
         });
         findViewById(R.id.btn_refresh).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -267,8 +270,96 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void editProfile() {
-        setupAccount(false);
+    private void accountCenter() {
+        new AlertDialog.Builder(this)
+                .setTitle("账号")
+                .setItems(new CharSequence[]{"本地账号（改名 / 换头像）", "GitHub 账号（登录获取头像）"}, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) setupAccount(false);
+                        else githubLogin();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void githubLogin() {
+        if (GitHubAuth.clientId(this).isEmpty()) {
+            final EditText et = new EditText(this);
+            et.setHint("填 GitHub OAuth App 的 client_id");
+            new AlertDialog.Builder(this)
+                    .setTitle("先配 client_id")
+                    .setMessage("去 GitHub → Settings → Developer settings → OAuth Apps → New OAuth App，\n勾选 Enable Device Flow，把 Client ID 填到这里。")
+                    .setView(et)
+                    .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            String v = et.getText().toString().trim();
+                            if (!v.isEmpty()) {
+                                GitHubAuth.setClientId(MainActivity.this, v);
+                                githubLogin();
+                            }
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        GitHubAuth.Callback cb = new GitHubAuth.Callback() {
+            @Override public void onCode(final String userCode, final String uri) {
+                android.content.ClipboardManager cm =
+                        (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("code", userCode));
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("去 GitHub 输这个码")
+                        .setMessage("验证码：" + userCode + "\n（已复制到剪贴板）\n\n打开浏览器后会跳到授权页，粘贴这个码即可。")
+                        .setPositiveButton("打开浏览器", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) {
+                                try {
+                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(uri)));
+                                } catch (Exception ignored) {}
+                            }
+                        })
+                        .setNegativeButton("稍后", null)
+                        .show();
+            }
+            @Override public void onDone(final String login, final String avatarUrl) {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            java.io.InputStream in = new URL(avatarUrl).openStream();
+                            java.io.File f = new java.io.File(getFilesDir(), "avatar.jpg");
+                            java.io.FileOutputStream out = new java.io.FileOutputStream(f);
+                            byte[] buf = new byte[8192];
+                            int n;
+                            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                            out.close(); in.close();
+                            avatarFile = f.getAbsolutePath();
+                            getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                                    .putString("avatar", avatarFile)
+                                    .putString("nick", login).apply();
+                            myName = login;
+                            ui.post(new Runnable() { @Override public void run() {
+                                nickTv.setText(myName);
+                                showAvatar();
+                                buildMyAvatar();
+                                renderHistory();
+                                Toast.makeText(MainActivity.this, "已绑定 GitHub：" + myName, Toast.LENGTH_SHORT).show();
+                            }});
+                        } catch (Exception e) {
+                            ui.post(new Runnable() { @Override public void run() {
+                                Toast.makeText(MainActivity.this, "头像下载失败", Toast.LENGTH_SHORT).show();
+                            }});
+                        }
+                    }
+                }).start();
+            }
+            @Override public void onError(final String msg) {
+                ui.post(new Runnable() { @Override public void run() {
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                }});
+            }
+        };
+        new GitHubAuth().start(this, cb);
     }
 
     private void setupAccount(final boolean firstRun) {
@@ -764,6 +855,7 @@ public class MainActivity extends AppCompatActivity {
                 avatarFile = f.getAbsolutePath();
                 getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("avatar", avatarFile).apply();
                 showAvatar();
+                buildMyAvatar();
             } catch (Exception ignored) {}
             return;
         }
