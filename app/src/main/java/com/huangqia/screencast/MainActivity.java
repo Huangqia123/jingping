@@ -199,7 +199,19 @@ public class MainActivity extends AppCompatActivity {
         });
 
         connectChat();
+        startPolling();
         ui.post(tick);
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (mqtt != null && mqtt.isConnected()) {
+                        mqtt.subscribe(chatTopic(), 1);
+                        mqtt.subscribe("dbt/msg/+", 1);
+                    }
+                } catch (Exception ignored) {}
+                ui.postDelayed(this, 6000);
+            }
+        }, 6000);
     }
 
     private String newChannel() {
@@ -277,6 +289,47 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         }).start();
+    }
+
+    private void startPolling() {
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                new Thread(new Runnable() {
+                    @Override public void run() { pollOnce(); }
+                }).start();
+                ui.postDelayed(this, 1000);
+            }
+        }, 1000);
+    }
+
+    private void pollOnce() {
+        MqttClient pc = null;
+        try {
+            pc = new MqttClient(BROKER, "poll_" + UUID.randomUUID().toString().substring(0, 8),
+                    new MemoryPersistence());
+            MqttConnectOptions o = new MqttConnectOptions();
+            o.setCleanSession(true);
+            o.setConnectionTimeout(3);
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            final String[] got = {null};
+            pc.setCallback(new MqttCallbackExtended() {
+                @Override public void connectComplete(boolean r, String u) {}
+                @Override public void connectionLost(Throwable t) {}
+                @Override public void deliveryComplete(IMqttDeliveryToken t) {}
+                @Override public void messageArrived(String topic, MqttMessage m) {
+                    got[0] = new String(m.getPayload());
+                    latch.countDown();
+                }
+            });
+            pc.connect(o);
+            pc.subscribe(chatTopic(), 1);
+            latch.await(800, java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (got[0] != null) onRemoteMessage(got[0]);
+        } catch (Exception ignored) {
+        } finally {
+            try { if (pc != null && pc.isConnected()) pc.disconnect(); } catch (Exception ignored) {}
+            try { if (pc != null) pc.close(); } catch (Exception ignored) {}
+        }
     }
 
     private void postChatState(final String s) {
