@@ -12,7 +12,7 @@ import java.util.List;
 public class ChatStore extends SQLiteOpenHelper {
 
     private static final String DB = "chat.db";
-    private static final int VERSION = 3;
+    private static final int VERSION = 4;
 
     public ChatStore(Context ctx) {
         super(ctx, DB, null, VERSION);
@@ -20,7 +20,7 @@ public class ChatStore extends SQLiteOpenHelper {
 
     @Override
     public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE msg (_id INTEGER PRIMARY KEY AUTOINCREMENT, ch TEXT DEFAULT '0813', who TEXT, dir TEXT, kind TEXT, body TEXT, ts INTEGER)");
+        db.execSQL("CREATE TABLE msg (_id INTEGER PRIMARY KEY AUTOINCREMENT, ch TEXT DEFAULT '0813', who TEXT, av TEXT, dir TEXT, kind TEXT, body TEXT, ts INTEGER)");
         db.execSQL("CREATE INDEX idx_ts ON msg(ts)");
     }
 
@@ -28,6 +28,7 @@ public class ChatStore extends SQLiteOpenHelper {
     public void onUpgrade(SQLiteDatabase db, int o, int n) {
         try { db.execSQL("ALTER TABLE msg ADD COLUMN ch TEXT DEFAULT '0813'"); } catch (Exception ignored) {}
         try { db.execSQL("ALTER TABLE msg ADD COLUMN who TEXT"); } catch (Exception ignored) {}
+        try { db.execSQL("ALTER TABLE msg ADD COLUMN av TEXT"); } catch (Exception ignored) {}
     }
 
     public void clear() {
@@ -46,9 +47,14 @@ public class ChatStore extends SQLiteOpenHelper {
     }
 
     public void insert(String dir, String kind, String body, long ts, String ch, String who) {
+        insert(dir, kind, body, ts, ch, who, null);
+    }
+
+    public void insert(String dir, String kind, String body, long ts, String ch, String who, String av) {
         ContentValues cv = new ContentValues();
         cv.put("ch", ch);
         cv.put("who", who);
+        cv.put("av", av);
         cv.put("dir", dir);
         cv.put("kind", kind);
         cv.put("body", body);
@@ -59,10 +65,10 @@ public class ChatStore extends SQLiteOpenHelper {
     public List<Msg> loadAll(int limit, String ch) {
         List<Msg> out = new ArrayList<>();
         Cursor c = getReadableDatabase().rawQuery(
-                "SELECT dir, kind, body, ts, who FROM msg WHERE ifnull(ch,'0813')=? ORDER BY ts ASC LIMIT " + limit,
+                "SELECT dir, kind, body, ts, who, av FROM msg WHERE ifnull(ch,'0813')=? ORDER BY ts ASC LIMIT " + limit,
                 new String[]{ch == null || ch.isEmpty() ? "0813" : ch});
         while (c.moveToNext()) {
-            out.add(new Msg(c.getString(0), c.getString(1), c.getString(2), c.getLong(3), c.getString(4)));
+            out.add(new Msg(c.getString(0), c.getString(1), c.getString(2), c.getLong(3), c.getString(4), c.getString(5)));
         }
         c.close();
         return out;
@@ -74,17 +80,23 @@ public class ChatStore extends SQLiteOpenHelper {
         public final String body;
         public final long ts;
         public final String who;
+        public final String av;
 
         public Msg(String dir, String kind, String body, long ts) {
             this(dir, kind, body, ts, null);
         }
 
         public Msg(String dir, String kind, String body, long ts, String who) {
+            this(dir, kind, body, ts, who, null);
+        }
+
+        public Msg(String dir, String kind, String body, long ts, String who, String av) {
             this.dir = dir;
             this.kind = kind;
             this.body = body;
             this.ts = ts;
             this.who = who;
+            this.av = av;
         }
     }
 }

@@ -76,7 +76,8 @@ public class MainActivity extends AppCompatActivity {
     private int rxCount = 0;
     private ImageView avatar;
     private TextView nickTv;
-    private String myName = "豆包";
+    private String myName = "";
+    private String myAvatarB64 = "";
     private String avatarFile = "";
     private MqttClient mqtt;
     private String channel = "0813";
@@ -138,6 +139,9 @@ public class MainActivity extends AppCompatActivity {
         avatar = findViewById(R.id.avatar);
         nickTv = findViewById(R.id.nickname);
         loadProfile();
+        if (myName.isEmpty()) {
+            ui.postDelayed(new Runnable() { @Override public void run() { setupAccount(true); } }, 200);
+        }
         findViewById(R.id.edit_profile).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { editProfile(); }
         });
@@ -228,7 +232,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void loadProfile() {
         SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
-        myName = sp.getString("nick", "豆包");
+        myName = sp.getString("nick", "");
         avatarFile = sp.getString("avatar", "");
         nickTv.setText(myName);
         showAvatar();
@@ -240,47 +244,127 @@ public class MainActivity extends AppCompatActivity {
                 Bitmap bm = BitmapFactory.decodeFile(avatarFile);
                 avatar.setImageBitmap(bm);
             } else {
-                avatar.setImageResource(android.R.drawable.sym_def_app_icon);
+                avatar.setImageBitmap(letterAvatar(myName));
             }
         } catch (Exception ignored) {}
     }
 
+    private void buildMyAvatar() {
+        try {
+            Bitmap src = null;
+            if (!avatarFile.isEmpty() && new java.io.File(avatarFile).exists()) {
+                src = BitmapFactory.decodeFile(avatarFile);
+            }
+            if (src == null) src = letterAvatar(myName);
+            int s = dp(64);
+            Bitmap out = Bitmap.createScaledBitmap(src, s, s, true);
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            out.compress(Bitmap.CompressFormat.JPEG, 60, bos);
+            myAvatarB64 = "data:image/jpeg;base64,"
+                    + android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP);
+        } catch (Exception e) {
+            myAvatarB64 = "";
+        }
+    }
+
     private void editProfile() {
+        setupAccount(false);
+    }
+
+    private void setupAccount(final boolean firstRun) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(36, 24, 36, 0);
+        box.setPadding(40, 26, 40, 0);
+
         final EditText et = new EditText(this);
-        et.setHint("昵称");
+        et.setHint("本地账号名（必填）");
         et.setText(myName);
         box.addView(et);
-        TextView pick = new TextView(this);
-        pick.setText("选择头像");
-        pick.setPadding(0, 22, 0, 10);
-        pick.setTextColor(Color.parseColor("#1d6fff"));
-        pick.setOnClickListener(new View.OnClickListener() {
+
+        TextView tip = new TextView(this);
+        tip.setText("头像");
+        tip.setPadding(0, 24, 0, 8);
+        tip.setTextColor(Color.parseColor("#8b98a8"));
+        box.addView(tip);
+
+        final ImageView prev = new ImageView(this);
+        prev.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(56)));
+        box.addView(prev);
+
+        TextView useDefault = new TextView(this);
+        useDefault.setText("使用默认头像（按名字自动生成）");
+        useDefault.setPadding(0, 14, 0, 6);
+        useDefault.setTextColor(Color.parseColor("#1d6fff"));
+        box.addView(useDefault);
+
+        TextView useCustom = new TextView(this);
+        useCustom.setText("从相册选一张做头像");
+        useCustom.setPadding(0, 6, 0, 18);
+        useCustom.setTextColor(Color.parseColor("#1d6fff"));
+        box.addView(useCustom);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(firstRun ? "先设个本地账号" : "本地账号")
+                .setView(box)
+                .setPositiveButton(firstRun ? "进入" : "保存", null)
+                .setNegativeButton(firstRun ? null : "取消", null)
+                .setCancelable(!firstRun)
+                .create();
+
+        useDefault.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                avatarFile = "";
+                getSharedPreferences(PREF, MODE_PRIVATE).edit().remove("avatar").apply();
+                prev.setImageBitmap(letterAvatar(et.getText().toString().trim()));
+            }
+        });
+        useCustom.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Intent i = new Intent(Intent.ACTION_GET_CONTENT);
                 i.setType("image/*");
                 startActivityForResult(i, REQ_AVATAR);
             }
         });
-        box.addView(pick);
 
-        new AlertDialog.Builder(this)
-                .setTitle("本地账号")
-                .setView(box)
-                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override public void onShow(DialogInterface d) {
+                prev.setImageBitmap(letterAvatar(myName));
+                dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
                         String n = et.getText().toString().trim();
-                        if (n.isEmpty()) n = "豆包";
+                        if (n.isEmpty()) {
+                            et.setError("名字不能空");
+                            return;
+                        }
                         myName = n;
                         nickTv.setText(n);
                         getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("nick", n).apply();
+                        showAvatar();
+                        buildMyAvatar();
                         renderHistory();
+                        dlg.dismiss();
                     }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                });
+            }
+        });
+        dlg.show();
+    }
+
+    private Bitmap letterAvatar(String name) {
+        int size = dp(56);
+        Bitmap bm = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(bm);
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        int[] colors = {0xFF1D6FFF, 0xFF3DDC97, 0xFFE08A3C, 0xFF9B6BFF, 0xFFE05C8A, 0xFF2FA8B4};
+        int idx = Math.abs((name == null ? "?" : name).hashCode()) % colors.length;
+        p.setColor(colors[idx]);
+        c.drawCircle(size / 2f, size / 2f, size / 2f, p);
+        p.setColor(0xFFFFFFFF);
+        p.setTextSize(size * 0.42f);
+        p.setTextAlign(android.graphics.Paint.Align.CENTER);
+        String ch = (name == null || name.isEmpty()) ? "?" : name.substring(0, 1);
+        c.drawText(ch, size / 2f, size / 2f + size * 0.15f, p);
+        return bm;
     }
 
     private String newChannel() {
@@ -444,8 +528,9 @@ public class MainActivity extends AppCompatActivity {
             }
             if (TextUtils.isEmpty(body)) return;
             String who = o.optString("n", "对方");
-            store.insert("in", kind, body, ts, channel, who);
-            final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts, who);
+            String av = o.optString("a", "");
+            store.insert("in", kind, body, ts, channel, who, av);
+            final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts, who, av);
             ui.post(new Runnable() {
                 @Override
                 public void run() { addBubble(m); }
@@ -500,6 +585,7 @@ public class MainActivity extends AppCompatActivity {
                     o.put("t", ts);
                     o.put("id", mid);
                     o.put("n", myName);
+                    if (!myAvatarB64.isEmpty()) o.put("a", myAvatarB64);
                     MqttMessage mm = new MqttMessage(o.toString().getBytes("UTF-8"));
                     mm.setQos(1);
                     mm.setRetained(true);
@@ -520,8 +606,37 @@ public class MainActivity extends AppCompatActivity {
 
     private void addBubble(ChatStore.Msg m) {
         boolean mine = "out".equals(m.dir);
+        String who = (m.who == null || m.who.isEmpty()) ? (mine ? myName : "对方") : m.who;
 
         LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(mine ? 8 : 8, 0, mine ? 8 : 8, 0);
+
+        TextView nameTag = new TextView(this);
+        nameTag.setText(who);
+        nameTag.setTextColor(Color.parseColor("#8b98a8"));
+        nameTag.setTextSize(10.5f);
+        nameTag.setGravity(mine ? Gravity.END : Gravity.START);
+        nameTag.setPadding(6, 2, 6, 2);
+
+        Bitmap avBm = null;
+        try {
+            if (m.av != null && m.av.contains(",")) {
+                byte[] bytes = Base64.decode(m.av.split(",", 2)[1], Base64.DEFAULT);
+                avBm = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            }
+        } catch (Exception ignored) {}
+        if (avBm == null) avBm = letterAvatar(who);
+
+        ImageView avView = new ImageView(this);
+        int as = dp(30);
+        avView.setLayoutParams(new LinearLayout.LayoutParams(as, as));
+        avView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        avView.setImageBitmap(avBm);
+
         row.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         row.setGravity(mine ? Gravity.END : Gravity.START);
@@ -564,14 +679,21 @@ public class MainActivity extends AppCompatActivity {
         }
 
         TextView meta = new TextView(this);
-        String who = (m.who == null || m.who.isEmpty()) ? (mine ? myName : "对方") : m.who;
-        meta.setText(who + " · " + fmt.format(new Date(m.ts)));
+        meta.setText(fmt.format(new Date(m.ts)));
         meta.setTextColor(mine ? Color.parseColor("#CFE0FF") : Color.parseColor("#8b98a8"));
         meta.setTextSize(10f);
         meta.setGravity(mine ? Gravity.END : Gravity.START);
         box.addView(meta);
 
-        row.addView(box);
+        col.addView(nameTag);
+        col.addView(box);
+        if (mine) {
+            row.addView(col);
+            row.addView(avView);
+        } else {
+            row.addView(avView);
+            row.addView(col);
+        }
         chatList.addView(row);
         scrollToBottom();
     }
