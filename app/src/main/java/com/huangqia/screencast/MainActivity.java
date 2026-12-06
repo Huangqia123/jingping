@@ -94,6 +94,10 @@ public class MainActivity extends AppCompatActivity {
     private String myAvatarB64 = "";
     private String avatarFile = "";
     private MqttClient mqtt;
+    private final java.util.concurrent.ExecutorService mqttExec =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private volatile String mqttTopic = "";
+    private volatile int mqttGen = 0;
     private String channel = "0813";
     private String roomPwd = "";
     private boolean roomPublic = false;
@@ -304,7 +308,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         connectChat();
-        startPolling();
+        // 不再每秒新建客户端轮询：retained + 自动重连已够，轮询是 ANR 主因之一
         ui.post(tick);
         ui.postDelayed(new Runnable() {
             @Override public void run() {
@@ -713,59 +717,72 @@ public class MainActivity extends AppCompatActivity {
     private String chatTopic() { return "dbt/msg/" + roomKey(); }
 
     private void connectChat() {
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    if (mqtt != null && mqtt.isConnected()) {
-                        mqtt.disconnect();
-                        mqtt = null;
-                    }
-                    mqtt = new MqttClient(BROKER, "andc_" + UUID.randomUUID().toString().substring(0, 8),
-                            new MemoryPersistence());
-                    MqttConnectOptions o = new MqttConnectOptions();
-                    o.setCleanSession(true);
-                    o.setAutomaticReconnect(true);
-                    o.setConnectionTimeout(10);
-                    o.setKeepAliveInterval(20);
-                    mqtt.setCallback(new MqttCallbackExtended() {
-                        @Override
-                        public void connectComplete(boolean reconnect, String serverURI) {
-                            try {
-                                mqtt.subscribe(chatTopic(), 1);
-                                mqtt.subscribe("dbt/msg/+", 1);
-                                postChatState((reconnect ? "已重连 · " : "已连接 · ") + chatTopic());
-                            } catch (Exception e) {
-                                postChatState("订阅失败：" + e.getClass().getSimpleName());
-                            }
-                        }
-
-                        @Override
-                        public void connectionLost(Throwable cause) {
-                            postChatState("中继断开，自动重连…");
-                        }
-
-                        @Override
-                        public void messageArrived(String topic, MqttMessage message) {
-                            if (topic != null && !topic.equals(chatTopic())) {
-                                if (!topic.endsWith("/" + roomKey())) return;
-                            }
-                            onRemoteMessage(new String(message.getPayload()));
-                        }
-
-                        @Override
-                        public void deliveryComplete(IMqttDeliveryToken token) {}
-                    });
-                    mqtt.connect(o);
-                    mqtt.subscribe(chatTopic(), 1);
-                    mqtt.subscribe("dbt/msg/+", 1);
-                    postChatState("已连接 · " + chatTopic());
-                    ui.post(new Runnable() { @Override public void run() { publishPresence(); } });
-                } catch (Exception e) {
-                    postChatState("连接失败：" + e.getClass().getSimpleName());
-                }
+        final String want = chatTopic();
+        if (want.equals(mqttTopic) && mqtt != null && mqtt.isConnected()) {
+            postChatState("已连接 · " + want);
+            return;
+        }
+        mqttGen++;
+        final int gen = mqttGen;
+        mqttTopic = want;
+        mqttExec.execute(new Runnable() {
+            @Override public void run() {
+                if (gen != mqttGen) return;   // 目标已被顶掉，放弃这次
+                connectInline();
             }
-        }).start();
+        });
+    }
+
+    /** 真正的连接动作，只在 mqttExec 这一个线程里跑，绝不在主线程碰 socket */
+    private void connectInline() {
+        try {
+            if (mqtt != null) {
+                try { if (mqtt.isConnected()) mqtt.disconnect(); } catch (Throwable ignored) {}
+                mqtt = null;
+            }
+            mqtt = new MqttClient(BROKER, "andc_" + UUID.randomUUID().toString().substring(0, 8),
+                    new MemoryPersistence());
+            MqttConnectOptions o = new MqttConnectOptions();
+            o.setCleanSession(true);
+            o.setAutomaticReconnect(true);
+            o.setConnectionTimeout(10);
+            o.setKeepAliveInterval(20);
+            mqtt.setCallback(new MqttCallbackExtended() {
+                @Override
+                public void connectComplete(boolean reconnect, String serverURI) {
+                    try {
+                        mqtt.subscribe(chatTopic(), 1);
+                        mqtt.subscribe("dbt/msg/+", 1);
+                        postChatState((reconnect ? "已重连 · " : "已连接 · ") + chatTopic());
+                    } catch (Exception e) {
+                        postChatState("订阅失败：" + e.getClass().getSimpleName());
+                    }
+                }
+
+                @Override
+                public void connectionLost(Throwable cause) {
+                    postChatState("中继断开，自动重连…");
+                }
+
+                @Override
+                public void messageArrived(String topic, MqttMessage message) {
+                    if (topic != null && !topic.equals(chatTopic())) {
+                        if (!topic.endsWith("/" + roomKey())) return;
+                    }
+                    onRemoteMessage(new String(message.getPayload()));
+                }
+
+                @Override
+                public void deliveryComplete(IMqttDeliveryToken token) {}
+            });
+            mqtt.connect(o);
+            mqtt.subscribe(chatTopic(), 1);
+            mqtt.subscribe("dbt/msg/+", 1);
+            postChatState("已连接 · " + chatTopic());
+            mqttExec.execute(new Runnable() { @Override public void run() { publishPresenceNow(); } });
+        } catch (Exception e) {
+            postChatState("连接失败：" + e.getClass().getSimpleName());
+        }
     }
 
     private void startPolling() {
@@ -858,7 +875,7 @@ public class MainActivity extends AppCompatActivity {
             final ChatStore.Msg m = new ChatStore.Msg("in", kind, body, ts, who, av);
             ui.post(new Runnable() {
                 @Override
-                public void run() { addBubble(m); }
+                public void run() { addBubble(m); scrollToBottom(); }
             });
         } catch (Exception e) {
             final String err = "解析失败：" + e.getClass().getSimpleName();
@@ -895,13 +912,14 @@ public class MainActivity extends AppCompatActivity {
             java.util.Iterator<String> it = sentIds.iterator();
             if (it.hasNext()) { it.next(); it.remove(); }
         }
-        store.insert("out", kind, body, ts, channel, "软件_" + myName, myAvatarB64);
         addBubble(new ChatStore.Msg("out", kind, body, ts, "软件_" + myName, myAvatarB64));
-        new Thread(new Runnable() {
+        scrollToBottom();
+        mqttExec.execute(new Runnable() {
             @Override
             public void run() {
                 try {
-                    if (mqtt == null || !mqtt.isConnected()) connectChat();
+                    store.insert("out", kind, body, ts, channel, "软件_" + myName, myAvatarB64);
+                    if (mqtt == null || !mqtt.isConnected()) connectInline();
                     JSONObject o = new JSONObject();
                     o.put("s", "msg");
                     o.put("from", "sender");
@@ -920,7 +938,7 @@ public class MainActivity extends AppCompatActivity {
                     postChatState("发送失败：" + e.getClass().getSimpleName());
                 }
             }
-        }).start();
+        });
     }
 
     private int renderToken = 0;
@@ -1118,7 +1136,6 @@ public class MainActivity extends AppCompatActivity {
             row.addView(col);
         }
         chatList.addView(row);
-        scrollToBottom();
     }
 
     /** 头像下载：先直连，失败走 images.weserv.nl 代理（国内 avatars.githubusercontent.com 常被墙） */
@@ -1285,6 +1302,10 @@ public class MainActivity extends AppCompatActivity {
 
     /** 公开就挂到广场（retained），设了口令或取消公开就从广场摘掉 */
     private void publishPresence() {
+        mqttExec.execute(new Runnable() { @Override public void run() { publishPresenceNow(); } });
+    }
+
+    private void publishPresenceNow() {
         if (mqtt == null || !mqtt.isConnected()) return;
         try {
             String t = presenceTopic();
