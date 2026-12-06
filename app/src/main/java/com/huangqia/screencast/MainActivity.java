@@ -813,8 +813,8 @@ public class MainActivity extends AppCompatActivity {
             java.util.Iterator<String> it = sentIds.iterator();
             if (it.hasNext()) { it.next(); it.remove(); }
         }
-        store.insert("out", kind, body, ts, channel);
-        addBubble(new ChatStore.Msg("out", kind, body, ts));
+        store.insert("out", kind, body, ts, channel, myName, myAvatarB64);
+        addBubble(new ChatStore.Msg("out", kind, body, ts, myName, myAvatarB64));
         new Thread(new Runnable() {
             @Override
             public void run() {
