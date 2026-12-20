@@ -1,0 +1,888 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>镜屏 · 网页端聊天与 AI 远控</title>
+<meta name="description" content="镜屏 MirrorCast 网页端：实时查看安卓屏幕，真人模式或 AI Agent 模式远程点击、滑动、输入、按包名打开 APP，支持 Shizuku ADB shell。">
+<link rel="icon" href="./assets/icon.png" />
+<style>
+:root{--bg:#0b0d10;--panel:#12161c;--line:#1e2631;--txt:#e6edf3;--dim:#8b98a8;--blue:#1d6fff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:820px;margin:0 auto;padding:16px}
+.top{display:flex;align-items:center;gap:10px;padding:6px 0 14px;border-bottom:1px solid var(--line)}
+.top img{width:26px;height:26px;border-radius:8px}
+.top h1{font-size:15px;margin:0;flex:1}
+.top a{color:var(--dim);font-size:12px;text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:5px 9px}
+.bar{display:flex;gap:8px;margin:14px 0 10px}
+.bar input{flex:1;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:10px 12px;font-size:13px;outline:none}
+.bar button{background:var(--blue);border:0;color:#fff;border-radius:9px;padding:10px 16px;font-size:13px;cursor:pointer}
+.bar button:disabled{opacity:.5}
+.state{font-size:11px;color:var(--dim);margin-bottom:8px;min-height:16px}
+.list{height:30vh;min-height:180px;overflow-y:auto;padding:8px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.remote{margin:0 0 10px;padding:10px;border:1px solid var(--line);border-radius:12px;background:#10141a}
+.rhead{display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:11px;color:var(--dim);margin-bottom:8px}
+.rhead b{color:var(--txt);font-size:13px}
+.rhead span{text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.rhead .hdbtn{background:#123023;border:1px solid #1f6f4a;color:#3ddc97;border-radius:7px;padding:3px 8px;font-size:11px;cursor:pointer;white-space:nowrap}
+.rhead .hdbtn:disabled{opacity:.4;cursor:not-allowed}
+.screenBox{position:relative;background:#07090c;border:1px solid var(--line);border-radius:10px;min-height:180px;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
+.screenBox img{max-width:100%;max-height:44vh;display:none;user-select:none;-webkit-user-drag:none;touch-action:none;cursor:crosshair}
+.screenBox.locked img{opacity:.5;cursor:not-allowed}
+.screenTip{font-size:12px;color:var(--dim);padding:20px;text-align:center;line-height:1.8}
+.hdOverlay{position:fixed;inset:0;z-index:999;background:rgba(0,0,0,.95);display:none;align-items:center;justify-content:center;padding:14px}
+.hdOverlay.on{display:flex}
+.hdOverlay img{max-width:96vw;max-height:calc(100vh - 78px);width:auto;height:auto;border-radius:8px;background:#000;box-shadow:0 0 28px rgba(0,0,0,.65)}
+.hdBar{position:absolute;top:12px;left:0;right:0;display:flex;justify-content:center;align-items:center;gap:10px;font-size:12px;color:#cfd8e3;z-index:1000}
+.hdBar button{background:#1b2028;border:1px solid var(--line);color:#3ddc97;border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer}
+.modes{display:flex;gap:6px;align-items:center;margin-top:8px}
+.modes button,.keys button{background:#1b2028;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:7px 10px;font-size:12px;cursor:pointer}
+.modes button.on{background:var(--blue);border-color:var(--blue);color:#fff}
+.modes button:disabled,.keys button:disabled,.cmdRow button:disabled{opacity:.4;cursor:not-allowed}
+.cmdBox{margin-top:8px;padding:8px;border:1px solid #1c2a36;border-radius:9px;background:#0c1117}
+.cmdRow{display:flex;gap:6px}
+.cmdRow input{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font-size:12px;outline:none}
+.cmdRow button{background:#123023;border:1px solid #1f6f4a;color:#3ddc97;border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer;white-space:nowrap}
+.cmdBox .tip{margin-top:6px}
+.cmdOut{display:none;margin:8px 0 0;padding:8px 10px;border:1px solid #1c2a36;border-radius:8px;background:#080c11;color:#cfe3ff;font:11px/1.55 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;max-height:200px;overflow:auto}
+.fileBox{margin-top:8px;padding:10px 12px;border:1px dashed #1f6f4a;border-radius:10px;background:#0c1511;cursor:pointer;transition:.15s}
+.fileBox:hover,.fileBox.drag{border-color:#3ddc97;background:#10231a}
+.fileBox.locked{opacity:.55;cursor:not-allowed}
+.fileBox.busy{cursor:wait}
+.ftitle{font-size:12px;font-weight:700;color:#8ff0c6}
+.ftitle span{font-weight:400;color:var(--dim);font-size:11px}
+.fstate{font-size:10.5px;color:var(--dim);margin-top:3px;line-height:1.5;word-break:break-all}
+.pane{margin-top:8px}
+.pane[hidden]{display:none!important}
+.keys{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.keys button.ghost{background:transparent;color:var(--dim)}
+.agentRow textarea{width:100%;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font:12px/1.5 ui-monospace,Menlo,monospace;outline:none;resize:vertical}
+.ack{margin-left:auto;font-size:10px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:48%}
+.tip{font-size:10.5px;color:var(--dim);margin-top:7px;line-height:1.7}
+.tip code{background:#1b2028;border-radius:4px;padding:1px 4px;font-size:10px}
+.row{display:flex;margin:6px 0}
+.row.mine{justify-content:flex-end}
+.bub{max-width:78%;padding:9px 12px 6px;border-radius:14px;background:#1a2029;word-break:break-word}
+.row.mine .bub{background:var(--blue)}
+.bub img{display:block;max-width:100%;border-radius:10px}
+.meta{font-size:10px;opacity:.75;margin-top:3px;text-align:right}
+.send{display:flex;gap:8px;margin-top:10px}
+.send input{flex:1;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:11px 12px;font-size:13px;outline:none}
+.send button{background:var(--blue);border:0;color:#fff;border-radius:9px;padding:11px 18px;font-size:13px;cursor:pointer}
+.send .pic{background:#1b2028;color:var(--dim)}
+.hint{font-size:11px;color:var(--dim);margin-top:12px;line-height:1.8}
+.plaza{margin:12px 0 0;border:1px solid var(--line);border-radius:12px;overflow:hidden;display:none}
+.plaza .hd{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#12161c;font-size:12px;color:var(--dim)}
+.plaza .hd b{color:var(--txt);font-size:13px;flex:1}
+.plaza .hd span{cursor:pointer}
+.plaza .it{display:flex;align-items:center;gap:10px;padding:11px 12px;border-top:1px solid var(--line);cursor:pointer}
+.plaza .it:active{background:#161b23}
+.plaza .it .nm{flex:1;font-size:13px}
+.plaza .it .ch{font-size:11px;color:var(--dim);font-family:ui-monospace,Menlo,monospace}
+.plaza .lock{font-size:11px;color:#e5c07b;border:1px solid #3a3320;border-radius:6px;padding:1px 5px}
+.plaza .empty{padding:14px 12px;font-size:12px;color:var(--dim)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <img src="./assets/icon.png" alt="镜屏" />
+    <h1>镜屏 · 网页端聊天</h1>
+    <a href="./index.html">返回官网</a>
+  </div>
+
+  <div class="bar">
+    <input id="ch" placeholder="通道号（手机 App 顶部那串随机字符）" autocomplete="off" />
+    <input id="nick" placeholder="你的昵称" autocomplete="off" style="max-width:110px" />
+  </div>
+  <div class="bar">
+    <input id="pwd" placeholder="房间口令（房主没设就留空）" autocomplete="off" />
+    <button id="go">连接</button>
+    <button id="plazaBtn" style="background:#1b2028;color:#3ddc97">广场</button>
+  </div>
+  <div class="plaza" id="plaza">
+    <div class="hd"><b>公开广场</b><span id="plazaClose">收起</span></div>
+    <div id="plazaList"><div class="empty">正在拉取房间…</div></div>
+  </div>
+  <div class="state" id="state">未连接</div>
+
+  <div class="remote" id="remote">
+    <div class="rhead">
+      <b>实时画面 & 远控</b>
+      <button id="hdBtn" class="hdbtn" disabled title="仅网页端显示，不改变手机采集">1080P 高清</button>
+      <span id="rstate">等待连接</span>
+    </div>
+    <div class="screenBox locked" id="screenBox">
+      <img id="screen" alt="房主实时屏幕" />
+      <div class="screenTip" id="screenTip">连接后等待房主点「开始共享」…</div>
+    </div>
+    <div class="modes">
+      <button id="mHuman" class="on">真人模式</button>
+      <button id="mAgent">AI Agent 模式</button>
+      <span class="ack" id="ack">未开启远控</span>
+    </div>
+    <div class="cmdBox">
+      <div class="cmdRow">
+        <input id="cmdInput" placeholder="直接指令：包名打开 / 点 0.5 0.5 / sh id / 返回 / 输入 你好" autocomplete="off" />
+        <button id="cmdBtn" disabled>执行</button>
+      </div>
+      <pre id="cmdOut" class="cmdOut"></pre>
+      <div class="tip">直接指令：<code>包名</code> 或 <code>打开 包名</code> 启动 APP；<code>点 x y</code>、<code>长按 x y</code>、<code>滑 x1 y1 x2 y2 [毫秒]</code>、<code>上滑/下滑</code>、<code>返回/主页/多任务/通知</code>、<code>输入 文字</code>、<code>sh 命令</code>（需 Shizuku ADB 授权，如 <code>sh dumpsys window | grep mCurrentFocus</code>）、JSON 指令。坐标支持 0~1 或当前帧像素。密码输入框、锁屏、银行卡/支付密码等高危内容会被拒绝。</div>
+    </div>
+    <div class="fileBox" id="fileBox" title="把电脑上的文件拖进来，或点击选择文件">
+      <div class="ftitle">📁 拖文件到手机 <span>（或点击选择本地文件）</span></div>
+      <div class="fstate" id="fileState">支持 APK / 任意文件 ≤ 200MB · 保存到手机 Download/JingpingInbox，再用 sh 安装或处理</div>
+      <input type="file" id="sendFileInput" hidden />
+    </div>
+    <div id="humanPane" class="pane">
+      <div class="keys">
+        <button data-key="back" disabled>返回</button>
+        <button data-key="home" disabled>主页</button>
+        <button data-key="recents" disabled>多任务</button>
+        <button id="btnText" disabled>输入文字</button>
+      </div>
+      <div class="tip">直接在上方画面点按 / 长按 / 拖动，实时操控已开启「远控」的设备。点上方「1080P 高清」可全屏查看原始画质（仅网页端显示，不改变手机采集）。</div>
+    </div>
+    <div id="agentPane" class="pane" hidden>
+      <div class="agentRow">
+        <textarea id="agentJson" rows="2" placeholder='{"a":"tap","x":0.5,"y":0.5}  或  {"a":"swipe","x1":0.5,"y1":0.8,"x2":0.5,"y2":0.2,"duration":300}'></textarea>
+      </div>
+      <div class="keys">
+        <button id="agentSend" disabled>发送给设备</button>
+        <button class="ghost" data-agent='{"a":"tap","x":0.5,"y":0.5}' disabled>点中心</button>
+        <button class="ghost" data-agent='{"a":"key","key":"back"}' disabled>返回</button>
+        <button class="ghost" data-agent='{"a":"swipe","x1":0.5,"y1":0.8,"x2":0.5,"y2":0.2,"duration":300}' disabled>上滑</button>
+      </div>
+      <div class="tip">AI Agent 模式：画面上的手工操作会带 <code>mode:"agent"</code>；外部 Agent 也可直接向 MQTT <code>dbt/ctl/&lt;roomKey&gt;</code> 发 <code>{"s":"ctl","mode":"agent","a":"tap","x":0.5,"y":0.5}</code>，或发 <code>{"s":"ctl","mode":"agent","a":"sh","cmd":"id"}</code>（需 Shizuku 授权，回执里带 stdout/stderr 和 exit code）。</div>
+    </div>
+  </div>
+
+  <div class="list" id="list"></div>
+
+  <div class="hdOverlay" id="hdOverlay" aria-hidden="true">
+    <div class="hdBar"><span id="hdInfo">原始画质</span><button id="hdClose">关闭</button></div>
+    <img id="hdScreen" alt="房主实时屏幕（1080P 高清）" />
+  </div>
+  <div class="send">
+    <button class="pic" id="pic">图片</button>
+    <input id="msg" placeholder="发消息给手机端…" autocomplete="off" />
+    <button id="send">发送</button>
+  </div>
+
+  <div class="hint">
+    同一通道号＝同一个房间，手机 App 和这里都能收发。<br>
+    中继走公共 broker.emqx.io。通道号请用 App 自动生成的随机串，别用 0813 这类好猜的号。
+  </div>
+  <input type="file" id="file" accept="image/*" hidden />
+</div>
+
+<script src="./assets/mqtt.min.js"></script>
+<script>if (typeof mqtt === "undefined") { document.write('<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"><\/script>'); }</script>
+<script>
+const $ = id => document.getElementById(id);
+let client = null, ch = '', myId = 'web_' + Math.random().toString(36).slice(2, 8);
+let seen = new Set();
+let pollTimer = null, liveTimer = null;
+
+/* 远控状态 */
+let curMode = 'human';
+let remoteAllowed = false;
+let shReady = false;
+let lastCtlStateAt = 0;
+let frameInfo = '';
+let frameW = 0, frameH = 0;
+let remoteStateInfo = '等待房主开启远控';
+let ctlSeq = 0;
+let drag = null;
+let sendingFile = false;
+let pendingFileId = '';
+let fileSentAt = 0;
+
+function now(){ return Date.now(); }
+function stamp(t){ const d = new Date(t); return d.toTimeString().slice(0,5); }
+
+function addBubble(dir, kind, body, t, who){
+  const row = document.createElement('div');
+  row.className = 'row' + (dir === 'out' ? ' mine' : '');
+  const bub = document.createElement('div');
+  bub.className = 'bub';
+  if (kind === 'img') {
+    const img = document.createElement('img');
+    img.src = body;
+    bub.appendChild(img);
+  } else {
+    bub.textContent = body;
+  }
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  const label = who || (dir === 'out' ? '我' : '对方');
+  meta.textContent = label + ' · ' + stamp(t);
+  bub.appendChild(meta);
+  row.appendChild(bub);
+  $('list').appendChild(row);
+  $('list').scrollTop = $('list').scrollHeight;
+}
+
+function handle(raw){
+  let o;
+  try { o = JSON.parse(raw); } catch(e){ return; }
+  if (o.s !== 'msg') return;
+  if (seen.has(o.id)) return;
+  seen.add(o.id);
+  const me = (o.id || '').startsWith(myId);
+  const name = (o.n || '匿名');
+  const pref = o.src === 'web' ? '网页_' : (o.src === 'app' ? '软件_' : '');
+  addBubble(me ? 'out' : 'in', o.k, o.d, o.t || now(), (me ? '我·' : '') + pref + name);
+  $('state').textContent = '已连接 · dbt/msg/' + ch + ' · 收到 ' + seen.size + ' 条';
+}
+
+const clamp01 = v => Math.max(0, Math.min(1, Number(v) || 0));
+const r4 = v => Math.round(clamp01(v) * 10000) / 10000;
+
+function updateRemoteState(){
+  const parts = [];
+  if (frameInfo) parts.push(frameInfo);
+  if (remoteStateInfo) parts.push(remoteStateInfo);
+  $('rstate').textContent = parts.join(' · ') || '等待房主画面/远控';
+}
+
+function updateRemoteUI(){
+  const dis = !remoteAllowed || !client || !client.connected;
+  $('screenBox').classList.toggle('locked', !remoteAllowed);
+  const fb = $('fileBox');
+  if (fb) fb.classList.remove('locked');
+  document.querySelectorAll('#remote [data-key], #btnText, #agentSend, #remote [data-agent], #cmdBtn').forEach(b => { b.disabled = dis; });
+  if (!remoteAllowed) {
+    $('ack').textContent = '房主未开启远控';
+    $('ack').style.color = '#8b98a8';
+  } else if (/未开启|未就绪|等待|超时/.test($('ack').textContent)) {
+    $('ack').textContent = '远控就绪，可操作';
+    $('ack').style.color = '#8b98a8';
+  }
+  updateRemoteState();
+}
+
+function switchMode(m){
+  curMode = m === 'agent' ? 'agent' : 'human';
+  $('mHuman').classList.toggle('on', curMode === 'human');
+  $('mAgent').classList.toggle('on', curMode === 'agent');
+  $('humanPane').hidden = curMode !== 'human';
+  $('agentPane').hidden = curMode !== 'agent';
+}
+
+function sendCtl(obj, forceMode){
+  if (!client || !client.connected) { $('ack').textContent = '先点「连接」'; return false; }
+  if (!remoteAllowed) { $('ack').textContent = '房主未开启远控'; return false; }
+  const mode = forceMode || curMode;
+  const id = myId + '_' + now() + '_' + (++ctlSeq);
+  const payload = Object.assign({}, obj, { s:'ctl', id, by:nick(), mode, t:now() });
+  client.publish('dbt/ctl/' + ch, JSON.stringify(payload), { qos:1, retain:false });
+  $('ack').textContent = '已发 ' + (mode === 'agent' ? 'Agent' : '真人') + ' · ' + (obj.a || '?');
+  $('ack').style.color = '#8b98a8';
+  return true;
+}
+
+function onFrame(raw){
+  let o;
+  try { o = JSON.parse(raw); } catch(e){ return; }
+  if (o.s !== 'frame' || !o.d) return;
+  frameW = Number(o.w) || 0;
+  frameH = Number(o.h) || 0;
+  const img = $('screen');
+  img.src = o.d;
+  img.style.display = 'block';
+  $('screenTip').style.display = 'none';
+  const hd = $('hdScreen');
+  if (hd) hd.src = o.d;
+  const hdBtn = $('hdBtn');
+  if (hdBtn) hdBtn.disabled = false;
+  const hdInfo = $('hdInfo');
+  if (hdInfo) hdInfo.textContent = '原始画质 ' + (o.w || '?') + '×' + (o.h || '?') + ' · ' + stamp(o.t || now());
+  frameInfo = '画面 ' + (o.w || '?') + '×' + (o.h || '?') + ' · ' + stamp(o.t || now());
+  updateRemoteState();
+}
+
+function onCtlState(raw){
+  let o;
+  try { o = JSON.parse(raw); } catch(e){ return; }
+  if (o.s !== 'ctlstate') return;
+  lastCtlStateAt = now();
+  const on = !!o.on;
+  const acc = o.acc !== false;
+  shReady = !!o.sh;
+  remoteAllowed = !!(on && acc);
+  if (!on) remoteStateInfo = '房主未开启远控';
+  else if (!acc) remoteStateInfo = '远控未就绪：请房主开启无障碍';
+  else remoteStateInfo = '远控已开启' + (shReady ? ' · ADB Shell 就绪' : ' · ADB 未授权');
+  updateRemoteUI();
+}
+
+function onAck(raw){
+  let o;
+  try { o = JSON.parse(raw); } catch(e){ return; }
+  if (o.s !== 'ack') return;
+  const ok = !!o.ok;
+  if (o.a === 'file') {
+    if (pendingFileId && o.id && o.id !== pendingFileId) return;
+    sendingFile = false;
+    pendingFileId = '';
+    const fs = $('fileState');
+    if (fs) {
+      fs.textContent = ok ? ('✓ 已保存到手机：' + (o.out || '')) : ('✗ 文件传输失败：' + (o.why || '未知错误'));
+      fs.style.color = ok ? '#3ddc97' : '#ff6b6b';
+    }
+    const fb = $('fileBox');
+    if (fb) fb.classList.remove('busy');
+    const who = o.mode === 'agent' ? 'Agent' : '真人';
+    $('ack').textContent = (ok ? '✓ ' : '✗ ') + who + ' file' + (o.why ? ' · ' + o.why : '');
+    $('ack').style.color = ok ? '#3ddc97' : '#ff6b6b';
+    return;
+  }
+  const who = o.mode === 'agent' ? 'Agent' : '真人';
+  let line = (ok ? '✓ ' : '✗ ') + who + ' ' + (o.a || '');
+  if (typeof o.code === 'number') line += ' · exit ' + o.code;
+  if (o.why) line += ' · ' + o.why;
+  $('ack').textContent = line;
+  $('ack').style.color = ok ? '#3ddc97' : '#ff6b6b';
+  if (o.out !== undefined || typeof o.code === 'number') {
+    const box = $('cmdOut');
+    if (box) {
+      const out = (o.out || '').trim();
+      let show = out || '(无输出)';
+      if (!ok && o.why) show = (out ? out + '\n' : '') + '✗ ' + o.why;
+      box.textContent = show;
+      box.style.display = 'block';
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+}
+
+function resetRemoteUI(){
+  remoteAllowed = false;
+  shReady = false;
+  lastCtlStateAt = 0;
+  frameInfo = '';
+  remoteStateInfo = '等待房主开启远控';
+  const img = $('screen');
+  img.removeAttribute('src');
+  img.style.display = 'none';
+  const hd = $('hdScreen');
+  if (hd) hd.removeAttribute('src');
+  const hdBtn = $('hdBtn');
+  if (hdBtn) hdBtn.disabled = true;
+  const hdOverlay = $('hdOverlay');
+  if (hdOverlay) hdOverlay.classList.remove('on');
+  $('screenTip').style.display = 'block';
+  $('screenTip').textContent = '连接后等待房主点「开始共享」…';
+  $('ack').textContent = '未开启远控';
+  $('ack').style.color = '#8b98a8';
+  updateRemoteUI();
+}
+
+function fnv8(str){
+  // 必须用 Math.imul 做 32 位乘法：用 double 相乘会超过 2^53 丢精度，算出的盐和 App 对不上
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h = (h ^ (str.charCodeAt(i) & 0xff)) >>> 0;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/* 房间键 = 房间号 + 口令盐（与 App 端一致），没口令就是房间号本身 */
+function roomKey(){
+  const base = ($('ch').value || '').trim().toLowerCase();
+  const p = ($('pwd').value || '').trim();
+  return p ? base + '-' + fnv8(p) : base;
+}
+
+function nick(){ return ($('nick').value || '').trim() || '网页访客'; }
+
+function publish(kind, body){
+  if (!client || !client.connected) { $('state').textContent = '先点「连接」'; return; }
+  const id = myId + '_' + now();
+  const payload = JSON.stringify({ s:'msg', from:'viewer', src:'web', n:nick(), k:kind, d:body, t:now(), id });
+  seen.add(id);
+  client.publish('dbt/msg/' + ch, payload, { qos:1, retain:true });
+  addBubble('out', kind, body, now(), '我·网页_' + nick());
+}
+
+/* 每秒主动拉一次保留消息，防止推送失效 */
+function startPoll(){
+  clearInterval(pollTimer);
+  pollTimer = setInterval(() => {
+    if (!ch) return;
+    try {
+      const c = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+        clientId: 'poll_' + Math.random().toString(36).slice(2, 8),
+        clean: true, connectTimeout: 3000, reconnectPeriod: 0
+      });
+      c.on('connect', () => c.subscribe('dbt/msg/' + ch, { qos:1 }));
+      c.on('message', (t, m) => { handle(m.toString()); c.end(true); });
+      setTimeout(() => c.end(true), 1200);
+    } catch(e) {}
+  }, 1000);
+}
+
+function connect(){
+  if (typeof mqtt === 'undefined') {
+    $('state').textContent = 'MQTT 库没加载出来（cdn 被墙？），刷新页面再试';
+    return;
+  }
+  ch = roomKey();
+  if (!$('ch').value.trim()) { $('state').textContent = '先填房间号'; return; }
+  if (client) { try { client.end(true); } catch(e){} }
+  resetRemoteUI();
+  $('go').disabled = true;
+  $('state').textContent = '连接中…';
+  client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+    clientId: myId, clean: true, reconnectPeriod: 3000, connectTimeout: 6000
+  });
+  const t0 = Date.now();
+  const watchdog = setInterval(() => {
+    if (client && client.connected) { clearInterval(watchdog); return; }
+    if (Date.now() - t0 > 12000) {
+      clearInterval(watchdog);
+      $('go').disabled = false;
+      $('state').textContent = '连不上中继：检查网络，或换个浏览器再试（房间 ' + ch + '）';
+    }
+  }, 1000);
+  client.on('connect', () => {
+    $('go').disabled = false;
+    $('state').textContent = '已连接 · dbt/msg/' + ch;
+    client.subscribe('dbt/msg/' + ch, { qos:1 });
+    client.subscribe('dbt/msg/+', { qos:1 });
+    client.subscribe('dbt/scr/' + ch, { qos:0 });
+    client.subscribe('dbt/ctlstate/' + ch, { qos:0 });
+    client.subscribe('dbt/ack/' + ch, { qos:0 });
+    updateRemoteUI();
+  });
+  client.on('message', (t, m) => {
+    const topic = t ? t.toString() : '';
+    const raw = m.toString();
+    if (topic === 'dbt/scr/' + ch) { onFrame(raw); return; }
+    if (topic === 'dbt/ctlstate/' + ch) { onCtlState(raw); return; }
+    if (topic === 'dbt/ack/' + ch) { onAck(raw); return; }
+    if (topic !== 'dbt/msg/' + ch && !topic.endsWith('/' + ch)) return;
+    handle(raw);
+  });
+  client.on('error', e => { $('state').textContent = '连接失败：' + e.message; $('go').disabled = false; });
+  client.on('close', () => { $('state').textContent = '连接已断开，正在重连…'; updateRemoteUI(); });
+}
+
+$('go').onclick = connect;
+$('plazaBtn').onclick = showPlaza;
+$('plazaClose').onclick = () => { $('plaza').style.display = 'none'; };
+
+function showPlaza(){
+  const box = $('plaza'), list = $('plazaList');
+  box.style.display = 'block';
+  list.innerHTML = '<div class="empty">正在拉取房间…</div>';
+  const rooms = [];
+  let pc;
+  try {
+    pc = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+      clientId: 'plz_' + Math.random().toString(36).slice(2, 9), clean: true,
+      connectTimeout: 5000, reconnectPeriod: 0
+    });
+  } catch(e) { list.innerHTML = '<div class="empty">连不上中继</div>'; return; }
+  pc.on('connect', () => pc.subscribe('dbt/pub/list/+', { qos: 1 }));
+  pc.on('message', (t, m) => {
+    const raw = m.toString();
+    if (!raw) return;
+    let o; try { o = JSON.parse(raw); } catch(e){ return; }
+    const ch = o.ch || '';
+    if (!ch || rooms.some(r => r.ch === ch)) return;
+    rooms.push({ ch, n: o.n || '匿名房主', p: /-/.test(ch) });
+  });
+  setTimeout(() => {
+    try { pc.end(true); } catch(e){}
+    if (!rooms.length) { list.innerHTML = '<div class="empty">现在还没有人把房间公开出来。</div>'; return; }
+    list.innerHTML = '';
+    rooms.forEach(r => {
+      const d = document.createElement('div');
+      d.className = 'it';
+      d.innerHTML = '<div class="nm">' + r.n + '<div class="ch">' + r.ch +
+        '</div></div>' + (r.p ? '' : '<div class="lock">公开</div>');
+      d.onclick = () => {
+        $('ch').value = r.p ? r.ch.slice(0, r.ch.lastIndexOf('-')) : r.ch;
+        if (r.p) { $('pwd').focus(); $('state').textContent = '这个房间设了口令，请填口令后点连接'; }
+        else connect();
+        box.style.display = 'none';
+      };
+      list.appendChild(d);
+    });
+  }, 4000);
+}
+$('send').onclick = () => {
+  const v = $('msg').value.trim();
+  if (!v) return;
+  publish('text', v);
+  $('msg').value = '';
+};
+$('msg').addEventListener('keydown', e => { if (e.key === 'Enter') $('send').click(); });
+$('pic').onclick = () => $('file').click();
+$('file').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const img = new Image();
+  const fr = new FileReader();
+  fr.onload = () => {
+    img.onload = () => {
+      const w = Math.min(720, img.width);
+      const h = Math.round(img.height * w / img.width);
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      publish('img', c.toDataURL('image/jpeg', 0.62));
+    };
+    img.src = fr.result;
+  };
+  fr.readAsDataURL(f);
+  e.target.value = '';
+};
+
+/* ---------- 远控交互 ---------- */
+$('mHuman').onclick = () => switchMode('human');
+$('mAgent').onclick = () => switchMode('agent');
+document.querySelectorAll('#remote [data-key]').forEach(b => {
+  b.onclick = () => sendCtl({ a:'key', key:b.dataset.key });
+});
+$('btnText').onclick = () => {
+  if (!remoteAllowed) { $('ack').textContent = '房主未开启远控'; return; }
+  const text = prompt('要输入到房主设备当前焦点输入框的文字：');
+  if (text !== null) sendCtl({ a:'text', text });
+};
+$('agentSend').onclick = () => {
+  const raw = $('agentJson').value.trim();
+  if (!raw) { $('ack').textContent = '先填一条 JSON 指令'; return; }
+  let o;
+  try { o = JSON.parse(raw); } catch(e) { $('ack').textContent = 'JSON 格式不对'; $('ack').style.color = '#ff6b6b'; return; }
+  if (!o || typeof o !== 'object' || Array.isArray(o) || !o.a) {
+    $('ack').textContent = 'JSON 里至少要有一个 a 动作字段';
+    $('ack').style.color = '#ff6b6b';
+    return;
+  }
+  sendCtl(o, 'agent');
+};
+document.querySelectorAll('#remote [data-agent]').forEach(b => {
+  b.onclick = () => { try { sendCtl(JSON.parse(b.dataset.agent), 'agent'); } catch(e){} };
+});
+
+const screenEl = $('screen');
+screenEl.addEventListener('pointerdown', e => {
+  if (!remoteAllowed) { $('ack').textContent = '房主未开启远控'; return; }
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const r = screenEl.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return;
+  e.preventDefault();
+  drag = {
+    pid: e.pointerId,
+    sx: clamp01((e.clientX - r.left) / r.width),
+    sy: clamp01((e.clientY - r.top) / r.height),
+    t: now()
+  };
+  try { screenEl.setPointerCapture(e.pointerId); } catch(_){}
+});
+screenEl.addEventListener('pointerup', e => {
+  if (!drag || drag.pid !== e.pointerId) return;
+  const d = drag;
+  drag = null;
+  const r = screenEl.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return;
+  const ex = clamp01((e.clientX - r.left) / r.width);
+  const ey = clamp01((e.clientY - r.top) / r.height);
+  const dt = now() - d.t;
+  const dx = (ex - d.sx) * r.width;
+  const dy = (ey - d.sy) * r.height;
+  if (Math.hypot(dx, dy) > Math.max(8, r.width * 0.02)) {
+    sendCtl({ a:'swipe', x1:r4(d.sx), y1:r4(d.sy), x2:r4(ex), y2:r4(ey),
+      duration: Math.max(80, Math.min(1500, dt)) });
+  } else if (dt >= 550) {
+    sendCtl({ a:'long', x:r4(d.sx), y:r4(d.sy), duration: Math.max(600, Math.min(2000, dt)) });
+  } else {
+    sendCtl({ a:'tap', x:r4(d.sx), y:r4(d.sy) });
+  }
+});
+screenEl.addEventListener('pointercancel', () => { drag = null; });
+screenEl.addEventListener('contextmenu', e => e.preventDefault());
+/* ---------- 直接指令（网页端直发，不必先点画面） ---------- */
+function looksHighRisk(s){
+  return /(支付密码|锁屏密码|银行卡|信用卡|卡号|CVV|安全码|验证码|支付口令|开屏密码|解锁密码)/i.test(s || '');
+}
+function ackLocal(msg, bad){
+  $('ack').textContent = msg;
+  $('ack').style.color = bad ? '#ff6b6b' : '#8b98a8';
+}
+function coordVal(v, isY){
+  let n = Number(v);
+  if (!isFinite(n) || n < 0) return NaN;
+  if (n > 1) {
+    const denom = isY ? frameH : frameW;
+    if (!denom) return NaN;
+    n = n / denom;
+  }
+  return n >= 0 && n <= 1 ? n : NaN;
+}
+function runDirectCommand(rawInput){
+  const raw = (rawInput || '').trim();
+  if (!raw) { ackLocal('先输入一条直接指令，比如：com.ss.android.ugc.aweme', true); return; }
+  if (!remoteAllowed) { ackLocal('房主未开启远控', true); return; }
+  if (looksHighRisk(raw)) { ackLocal('高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感指令', true); return; }
+  const outBox = $('cmdOut');
+  if (outBox) { outBox.style.display = 'none'; outBox.textContent = ''; }
+  let sm = raw.match(/^(?:sh|shell|exec|adb\s+shell|\$)\s+([\s\S]+)$/i);
+  if (sm) {
+    const cmd = sm[1].trim();
+    if (!cmd) { ackLocal('sh 命令不能为空', true); return; }
+    if (looksHighRisk(cmd)) { ackLocal('高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感 shell 命令', true); return; }
+    sendCtl({a:'sh', cmd: cmd}, curMode);
+    return;
+  }
+  if (raw.startsWith('{')) {
+    let o;
+    try { o = JSON.parse(raw); } catch(e) { ackLocal('JSON 格式不对', true); return; }
+    if (!o || !o.a) { ackLocal('JSON 里至少要有 a 动作字段', true); return; }
+    if (looksHighRisk(JSON.stringify(o))) { ackLocal('高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感指令', true); return; }
+    sendCtl(o, curMode);
+    return;
+  }
+  const keyMap = {
+    '返回':'back','后退':'back','back':'back',
+    '主页':'home','桌面':'home','home':'home',
+    '多任务':'recents','最近任务':'recents','recents':'recents',
+    '通知':'notifications','通知栏':'notifications','notifications':'notifications'
+  };
+  const kl = raw.toLowerCase();
+  if (keyMap[kl]) { sendCtl({a:'key', key:keyMap[kl]}, curMode); return; }
+  if (raw === '上滑') { sendCtl({a:'swipe', x1:0.5, y1:0.8, x2:0.5, y2:0.2, duration:300}, curMode); return; }
+  if (raw === '下滑') { sendCtl({a:'swipe', x1:0.5, y1:0.2, x2:0.5, y2:0.8, duration:300}, curMode); return; }
+  let m = raw.match(/^(?:输入|打字|写|text)\s+([\s\S]+)$/i);
+  if (m) {
+    const text = m[1].trim();
+    if (!text) { ackLocal('要输入的文字不能为空', true); return; }
+    if (looksHighRisk(text)) { ackLocal('高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感输入', true); return; }
+    sendCtl({a:'text', text}, curMode);
+    return;
+  }
+  m = raw.match(/^(?:长按|longpress|long)\s+([0-9]*\.?[0-9]+)[\s,，]+([0-9]*\.?[0-9]+)$/i);
+  if (m) {
+    const x = coordVal(m[1], false), y = coordVal(m[2], true);
+    if (isNaN(x) || isNaN(y)) { ackLocal('长按坐标无效：请用 0~1 或当前帧像素坐标', true); return; }
+    sendCtl({a:'long', x:r4(x), y:r4(y), duration:700}, curMode);
+    return;
+  }
+  m = raw.match(/^(?:点|点击|tap|click)\s+([0-9]*\.?[0-9]+)[\s,，]+([0-9]*\.?[0-9]+)$/i);
+  if (m) {
+    const x = coordVal(m[1], false), y = coordVal(m[2], true);
+    if (isNaN(x) || isNaN(y)) { ackLocal('点按坐标无效：请用 0~1 或当前帧像素坐标', true); return; }
+    sendCtl({a:'tap', x:r4(x), y:r4(y)}, curMode);
+    return;
+  }
+  m = raw.match(/^(?:滑|滑动|swipe|drag)\s+([0-9]*\.?[0-9]+)[\s,，]+([0-9]*\.?[0-9]+)[\s,，]+([0-9]*\.?[0-9]+)[\s,，]+([0-9]*\.?[0-9]+)(?:[\s,，]+([0-9]+))?$/i);
+  if (m) {
+    const x1=coordVal(m[1],false), y1=coordVal(m[2],true), x2=coordVal(m[3],false), y2=coordVal(m[4],true);
+    if ([x1,y1,x2,y2].some(v => isNaN(v))) { ackLocal('滑动坐标无效：请用 0~1 或当前帧像素坐标', true); return; }
+    const dur = m[5] ? Math.max(80, Math.min(3000, Number(m[5]))) : 300;
+    sendCtl({a:'swipe', x1:r4(x1), y1:r4(y1), x2:r4(x2), y2:r4(y2), duration:dur}, curMode);
+    return;
+  }
+  let pkg = raw;
+  m = raw.match(/^(?:打开|启动|open|start)\s+(.+)$/i);
+  if (m) pkg = m[1].trim();
+  if (/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(pkg)) {
+    sendCtl({a:'open', pkg:pkg}, curMode);
+    return;
+  }
+  ackLocal('不认识的指令：请输入 APP 包名（如 com.ss.android.ugc.aweme），或 点 x y / 滑 x1 y1 x2 y2 / 返回 / 输入 文字 / JSON', true);
+}
+const cmdBtnEl = $('cmdBtn');
+if (cmdBtnEl) cmdBtnEl.onclick = () => { runDirectCommand($('cmdInput').value); };
+const cmdInputEl = $('cmdInput');
+if (cmdInputEl) cmdInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runDirectCommand(cmdInputEl.value); } });
+
+/* ---------- 电脑本机文件 → 手机（分块过 MQTT，保存到 Download/JingpingInbox） ---------- */
+function setFileState(msg, color){
+  const fs = $('fileState');
+  if (!fs) return;
+  fs.textContent = msg;
+  fs.style.color = color || '#8b98a8';
+}
+async function publishFileChunk(topic, payload){
+  let lastErr = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (!client || !client.connected) {
+      await new Promise(r => setTimeout(r, 500));
+      continue;
+    }
+    try {
+      await new Promise((resolve, reject) => {
+        let done = false;
+        const finish = (err) => {
+          if (done) return;
+          done = true;
+          clearTimeout(tm);
+          if (err) reject(err instanceof Error ? err : new Error(String(err)));
+          else resolve();
+        };
+        const tm = setTimeout(() => finish(new Error('MQTT 发布超时')), 10000);
+        try {
+          client.publish(topic, payload, { qos: 1, retain: false }, finish);
+        } catch (e) { finish(e); }
+      });
+      return;
+    } catch (e) {
+      lastErr = e;
+      await new Promise(r => setTimeout(r, 600));
+    }
+  }
+  throw lastErr || new Error('网页端 MQTT 未连接');
+}
+async function sendFileToPhone(file){
+  if (!file) return;
+  if (sendingFile) { setFileState('正在传上一个文件，请稍等…', '#e5c07b'); return; }
+  if (file.size <= 0) { setFileState('文件是空的', '#ff6b6b'); return; }
+  if (file.size > 200 * 1024 * 1024) { setFileState('文件超过 200MB 上限', '#ff6b6b'); return; }
+  if (!client || !client.connected) {
+    setFileState('等待网页端 MQTT 连上中继…', '#e5c07b');
+    for (let i = 0; i < 50 && (!client || !client.connected); i++) {
+      await new Promise(r => setTimeout(r, 200));
+    }
+  }
+  if (!client || !client.connected) { setFileState('网页端 MQTT 未连接，先点「连接」', '#ff6b6b'); return; }
+  sendingFile = true;
+  const fb = $('fileBox');
+  if (fb) fb.classList.add('busy');
+  setFileState('读取文件：' + file.name + '（' + (file.size / 1048576).toFixed(1) + ' MB）…');
+  try {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const CHUNK = 48 * 1024;
+    const chunks = Math.ceil(bytes.length / CHUNK);
+    if (chunks > 20000) throw new Error('分块过多');
+    const fid = myId + '_f_' + now() + '_' + Math.random().toString(36).slice(2, 6);
+    pendingFileId = fid;
+    fileSentAt = now();
+    const topic = 'dbt/ctl/' + ch;
+    let nextSeq = 0, sent = 0, failed = null;
+    const worker = async () => {
+      while (true) {
+        if (failed) return;
+        const seq = nextSeq++;
+        if (seq >= chunks) return;
+        const part = bytes.subarray(seq * CHUNK, Math.min(bytes.length, (seq + 1) * CHUNK));
+        let bin = '';
+        for (let i = 0; i < part.length; i += 0x8000) {
+          bin += String.fromCharCode.apply(null, part.subarray(i, Math.min(part.length, i + 0x8000)));
+        }
+        const payload = JSON.stringify({
+          s: 'file', id: fid, name: file.name, size: bytes.length,
+          chunks: chunks, cs: CHUNK, seq: seq, b64: btoa(bin)
+        });
+        try {
+          await publishFileChunk(topic, payload);
+        } catch (e) {
+          failed = e || new Error('发布失败');
+          throw failed;
+        }
+        sent++;
+        if (sent % 4 === 0 || sent === chunks) {
+          setFileState('传给手机中 ' + Math.round(sent / chunks * 100) + '% · '
+            + sent + '/' + chunks + ' 块 · ' + (sent * CHUNK / 1048576).toFixed(1) + ' MB');
+        }
+      }
+    };
+    const workers = [];
+    for (let w = 0; w < 4; w++) workers.push(worker());
+    try {
+      await Promise.all(workers);
+    } catch (e) {
+      throw new Error('发送中断：' + (e && e.message ? e.message : e));
+    }
+    setFileState('已发完 ' + chunks + ' 块，等待手机写入 Download/JingpingInbox…', '#e5c07b');
+    const waitFid = fid;
+    setTimeout(() => {
+      if (sendingFile && pendingFileId === waitFid) {
+        sendingFile = false;
+        pendingFileId = '';
+        if (fb) fb.classList.remove('busy');
+        setFileState('已发送，但还没收到回执：去 sh 里 ls /sdcard/Download/JingpingInbox/ 看看', '#e5c07b');
+      }
+    }, 30000);
+  } catch (e) {
+    sendingFile = false;
+    pendingFileId = '';
+    if (fb) fb.classList.remove('busy');
+    setFileState('传输失败：' + (e && e.message ? e.message : e), '#ff6b6b');
+  }
+}
+
+const fileBoxEl = $('fileBox');
+const sendFileInputEl = $('sendFileInput');
+if (fileBoxEl && sendFileInputEl) {
+  fileBoxEl.onclick = () => { if (!sendingFile) sendFileInputEl.click(); };
+  sendFileInputEl.onchange = e => {
+    const f = e.target.files && e.target.files[0];
+    if (f) sendFileToPhone(f);
+    e.target.value = '';
+  };
+}
+['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => {
+  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+  e.preventDefault();
+  if (fileBoxEl) fileBoxEl.classList.add('drag');
+}));
+['dragleave', 'dragend'].forEach(ev => document.addEventListener(ev, e => {
+  if (e.target === document || !e.relatedTarget) {
+    if (fileBoxEl) fileBoxEl.classList.remove('drag');
+  }
+}));
+document.addEventListener('drop', e => {
+  if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  if (fileBoxEl) fileBoxEl.classList.remove('drag');
+  sendFileToPhone(e.dataTransfer.files[0]);
+});
+
+const hdBtnEl = $('hdBtn');
+if (hdBtnEl) hdBtnEl.onclick = () => {
+  const src = $('screen').src;
+  if (!src) return;
+  $('hdScreen').src = src;
+  $('hdOverlay').classList.add('on');
+};
+const hdCloseEl = $('hdClose');
+if (hdCloseEl) hdCloseEl.onclick = () => $('hdOverlay').classList.remove('on');
+const hdOverlayEl = $('hdOverlay');
+if (hdOverlayEl) hdOverlayEl.onclick = (e) => { if (e.target === hdOverlayEl) hdOverlayEl.classList.remove('on'); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') hdOverlayEl.classList.remove('on'); });
+updateRemoteUI();
+
+/* 公共 broker 不保留消息，App 端每 2.4 秒重播一次远控状态；8 秒没心跳自动重新上锁 */
+setInterval(() => {
+  if (remoteAllowed && lastCtlStateAt && now() - lastCtlStateAt > 8000) {
+    remoteAllowed = false;
+    remoteStateInfo = '远控心跳超时';
+    updateRemoteUI();
+    $('ack').textContent = '远控已超时，请房主重新开启';
+    $('ack').style.color = '#e5c07b';
+  }
+}, 1000);
+
+try { localStorage.removeItem('jp_ch'); } catch(e) {}
+const u = new URL(location.href);
+const fromUrl = u.searchParams.get('ch');
+if (fromUrl) {
+  // 只有链接里明确带了通道号才自动连，其它一律留空等手动输入
+  $('ch').value = fromUrl;
+  connect();
+  if (u.searchParams.get('mode') === 'agent') switchMode('agent');
+} else {
+  $('ch').value = '';
+  $('ch').focus();
+}
+/* 旧版 startPoll 每秒新建一条 WSS，会把浏览器同域连接池打满导致主连接发不出消息；主连接已订阅收发，不再轮询 */
+</script>
+</body>
+</html>
