@@ -251,7 +251,7 @@ function updateRemoteUI(){
   const dis = !remoteAllowed || !client || !client.connected;
   $('screenBox').classList.toggle('locked', !remoteAllowed);
   const fb = $('fileBox');
-  if (fb) fb.classList.toggle('locked', !remoteAllowed);
+  if (fb) fb.classList.remove('locked');
   document.querySelectorAll('#remote [data-key], #btnText, #agentSend, #remote [data-agent], #cmdBtn').forEach(b => { b.disabled = dis; });
   if (!remoteAllowed) {
     $('ack').textContent = '房主未开启远控';
@@ -709,30 +709,48 @@ function setFileState(msg, color){
   fs.textContent = msg;
   fs.style.color = color || '#8b98a8';
 }
-function publishFileChunk(topic, payload){
-  return new Promise((resolve, reject) => {
-    let done = false;
-    const finish = (err) => {
-      if (done) return;
-      done = true;
-      clearTimeout(tm);
-      if (err) reject(err instanceof Error ? err : new Error(String(err)));
-      else resolve();
-    };
-    const tm = setTimeout(() => finish(new Error('MQTT 发布超时，检查网络后重试')), 6000);
+async function publishFileChunk(topic, payload){
+  let lastErr = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (!client || !client.connected) {
+      await new Promise(r => setTimeout(r, 500));
+      continue;
+    }
     try {
-      if (!client || !client.connected) { finish(new Error('网页端 MQTT 未连接')); return; }
-      client.publish(topic, payload, { qos: 1, retain: false }, finish);
-    } catch (e) { finish(e); }
-  });
+      await new Promise((resolve, reject) => {
+        let done = false;
+        const finish = (err) => {
+          if (done) return;
+          done = true;
+          clearTimeout(tm);
+          if (err) reject(err instanceof Error ? err : new Error(String(err)));
+          else resolve();
+        };
+        const tm = setTimeout(() => finish(new Error('MQTT 发布超时')), 10000);
+        try {
+          client.publish(topic, payload, { qos: 1, retain: false }, finish);
+        } catch (e) { finish(e); }
+      });
+      return;
+    } catch (e) {
+      lastErr = e;
+      await new Promise(r => setTimeout(r, 600));
+    }
+  }
+  throw lastErr || new Error('网页端 MQTT 未连接');
 }
 async function sendFileToPhone(file){
   if (!file) return;
-  if (!remoteAllowed) { setFileState('房主未开启远控，不能传文件', '#ff6b6b'); return; }
   if (sendingFile) { setFileState('正在传上一个文件，请稍等…', '#e5c07b'); return; }
-  if (!client || !client.connected) { setFileState('网页端 MQTT 未连接，先点「连接」', '#ff6b6b'); return; }
   if (file.size <= 0) { setFileState('文件是空的', '#ff6b6b'); return; }
   if (file.size > 200 * 1024 * 1024) { setFileState('文件超过 200MB 上限', '#ff6b6b'); return; }
+  if (!client || !client.connected) {
+    setFileState('等待网页端 MQTT 连上中继…', '#e5c07b');
+    for (let i = 0; i < 50 && (!client || !client.connected); i++) {
+      await new Promise(r => setTimeout(r, 200));
+    }
+  }
+  if (!client || !client.connected) { setFileState('网页端 MQTT 未连接，先点「连接」', '#ff6b6b'); return; }
   sendingFile = true;
   const fb = $('fileBox');
   if (fb) fb.classList.add('busy');
@@ -747,10 +765,10 @@ async function sendFileToPhone(file){
     pendingFileId = fid;
     fileSentAt = now();
     const topic = 'dbt/ctl/' + ch;
-    let nextSeq = 0, sent = 0;
+    let nextSeq = 0, sent = 0, failed = null;
     const worker = async () => {
       while (true) {
-        if (!client || !client.connected) throw new Error('网页端 MQTT 连接断开');
+        if (failed) return;
         const seq = nextSeq++;
         if (seq >= chunks) return;
         const part = bytes.subarray(seq * CHUNK, Math.min(bytes.length, (seq + 1) * CHUNK));
@@ -762,7 +780,12 @@ async function sendFileToPhone(file){
           s: 'file', id: fid, name: file.name, size: bytes.length,
           chunks: chunks, cs: CHUNK, seq: seq, b64: btoa(bin)
         });
-        await publishFileChunk(topic, payload);
+        try {
+          await publishFileChunk(topic, payload);
+        } catch (e) {
+          failed = e || new Error('发布失败');
+          throw failed;
+        }
         sent++;
         if (sent % 4 === 0 || sent === chunks) {
           setFileState('传给手机中 ' + Math.round(sent / chunks * 100) + '% · '
