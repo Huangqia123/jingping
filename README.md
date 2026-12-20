@@ -21,6 +21,7 @@
 | 2.11.5 | GitHub 浏览器登录超时自动重试；资料接口超时不再中断授权；新增 Token 登录兜底；修复退出账号未清 token |
 | 2.11.6 | 网页端实时画面 + 反向远控：真人模式 / AI Agent 模式，支持点击、长按、滑动、返回/主页/多任务、输入文字；App 端「远控」开关 + 无障碍服务 |
 | 2.11.7 | 抓屏固定 0.5 秒/帧、静止画面也持续重发不中断；抓屏/编码与 MQTT 网络线程分离；共享期间保持亮屏 |
+| 2.11.8 | 网页端新增「直接指令」输入口与 1080P 原始画质全屏查看；App 支持按包名打开 APP（`open`）；拒绝锁屏/密码框/银行卡支付密码等高危远控 |
 
 ## 反向远控（2.11.6+）
 
@@ -31,6 +32,8 @@
 - **实时画面**：订阅 `dbt/scr/<roomKey>`，显示抓屏帧
 - **真人模式**：直接点按 / 长按 / 拖动画面，或点 返回 / 主页 / 多任务 / 输入文字
 - **AI Agent 模式**：页面内可发 JSON 指令；外部 Agent 也可以直接向 `dbt/ctl/<roomKey>` 发 MQTT JSON
+- **直接指令（网页端）**：输入区可直接输入 APP 包名（如 `com.ss.android.ugc.aweme`）或 `打开 包名` 启动应用；还支持 `点 x y`、`长按 x y`、`滑 x1 y1 x2 y2 [毫秒]`、`上滑/下滑`、`返回/主页/多任务/通知`、`输入 文字`、JSON 指令
+- **安全限制**：锁屏状态不执行远控；密码输入框拒绝文字输入；银行卡/支付密码/验证码等敏感指令直接拦截（返回 `ok:false` + `why`）
 
 控制指令（QoS 1，不保留）：
 
@@ -40,9 +43,10 @@
 {"s":"ctl","id":"唯一id","mode":"agent","a":"long","x":0.5,"y":0.5,"duration":700}
 {"s":"ctl","id":"唯一id","mode":"agent","a":"text","text":"你好"}
 {"s":"ctl","id":"唯一id","mode":"agent","a":"key","key":"back"}
+{"s":"ctl","id":"唯一id","mode":"agent","a":"open","pkg":"com.ss.android.ugc.aweme"}
 ```
 
-- 坐标 `x/y/x1/y1/x2/y2` 是 0~1 归一化屏幕坐标；`key` 支持 `back` / `home` / `recents` / `notifications`
+- 坐标 `x/y/x1/y1/x2/y2` 是 0~1 归一化屏幕坐标；`key` 支持 `back` / `home` / `recents` / `notifications`；`open` 的 `pkg` 是设备上已安装应用的包名
 - App 端执行后向 `dbt/ack/<roomKey>` 回报 `{"s":"ack","id":"...","ok":true,"a":"tap","mode":"agent"}`
 - App 通过 `dbt/ctlstate/<roomKey>`（retained）广播 `{"s":"ctlstate","on":true,"acc":true,"room":"..."}`
 - 只有 App 端「远控中」且无障碍服务就绪时才执行；关闭后网页端立刻变为锁定

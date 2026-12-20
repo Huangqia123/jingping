@@ -38,7 +38,12 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
 .modes{display:flex;gap:6px;align-items:center;margin-top:8px}
 .modes button,.keys button{background:#1b2028;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:7px 10px;font-size:12px;cursor:pointer}
 .modes button.on{background:var(--blue);border-color:var(--blue);color:#fff}
-.modes button:disabled,.keys button:disabled{opacity:.4;cursor:not-allowed}
+.modes button:disabled,.keys button:disabled,.cmdRow button:disabled{opacity:.4;cursor:not-allowed}
+.cmdBox{margin-top:8px;padding:8px;border:1px solid #1c2a36;border-radius:9px;background:#0c1117}
+.cmdRow{display:flex;gap:6px}
+.cmdRow input{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font-size:12px;outline:none}
+.cmdRow button{background:#123023;border:1px solid #1f6f4a;color:#3ddc97;border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer;white-space:nowrap}
+.cmdBox .tip{margin-top:6px}
 .pane{margin-top:8px}
 .pane[hidden]{display:none!important}
 .keys{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
@@ -108,6 +113,13 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
       <button id="mAgent">AI Agent 模式</button>
       <span class="ack" id="ack">未开启远控</span>
     </div>
+    <div class="cmdBox">
+      <div class="cmdRow">
+        <input id="cmdInput" placeholder="直接指令：输 APP 包名打开（如 com.ss.android.ugc.aweme） / 点 0.5 0.5 / 返回 / 输入 你好" autocomplete="off" />
+        <button id="cmdBtn" disabled>执行</button>
+      </div>
+      <div class="tip">直接指令：<code>包名</code> 或 <code>打开 包名</code> 启动 APP；<code>点 x y</code>、<code>长按 x y</code>、<code>滑 x1 y1 x2 y2 [毫秒]</code>、<code>上滑/下滑</code>、<code>返回/主页/多任务/通知</code>、<code>输入 文字</code>、JSON 指令。坐标支持 0~1 或当前帧像素。密码输入框、锁屏、银行卡/支付密码等高危内容会被拒绝。</div>
+    </div>
     <div id="humanPane" class="pane">
       <div class="keys">
         <button data-key="back" disabled>返回</button>
@@ -163,6 +175,7 @@ let curMode = 'human';
 let remoteAllowed = false;
 let lastCtlStateAt = 0;
 let frameInfo = '';
+let frameW = 0, frameH = 0;
 let remoteStateInfo = '等待房主开启远控';
 let ctlSeq = 0;
 let drag = null;
@@ -218,7 +231,7 @@ function updateRemoteState(){
 function updateRemoteUI(){
   const dis = !remoteAllowed || !client || !client.connected;
   $('screenBox').classList.toggle('locked', !remoteAllowed);
-  document.querySelectorAll('#remote [data-key], #btnText, #agentSend, #remote [data-agent]').forEach(b => { b.disabled = dis; });
+  document.querySelectorAll('#remote [data-key], #btnText, #agentSend, #remote [data-agent], #cmdBtn').forEach(b => { b.disabled = dis; });
   if (!remoteAllowed) {
     $('ack').textContent = '房主未开启远控';
     $('ack').style.color = '#8b98a8';
@@ -253,6 +266,8 @@ function onFrame(raw){
   let o;
   try { o = JSON.parse(raw); } catch(e){ return; }
   if (o.s !== 'frame' || !o.d) return;
+  frameW = Number(o.w) || 0;
+  frameH = Number(o.h) || 0;
   const img = $('screen');
   img.src = o.d;
   img.style.display = 'block';
@@ -539,6 +554,91 @@ screenEl.addEventListener('pointerup', e => {
 });
 screenEl.addEventListener('pointercancel', () => { drag = null; });
 screenEl.addEventListener('contextmenu', e => e.preventDefault());
+/* ---------- 直接指令（网页端直发，不必先点画面） ---------- */
+function looksHighRisk(s){
+  return /(支付密码|锁屏密码|银行卡|信用卡|卡号|CVV|安全码|验证码|支付口令|开屏密码|解锁密码)/i.test(s || '');
+}
+function ackLocal(msg, bad){
+  $('ack').textContent = msg;
+  $('ack').style.color = bad ? '#ff6b6b' : '#8b98a8';
+}
+function coordVal(v, isY){
+  let n = Number(v);
+  if (!isFinite(n) || n < 0) return NaN;
+  if (n > 1) {
+    const denom = isY ? frameH : frameW;
+    if (!denom) return NaN;
+    n = n / denom;
+  }
+  return n >= 0 && n <= 1 ? n : NaN;
+}
+function runDirectCommand(rawInput){
+  const raw = (rawInput || '').trim();
+  if (!raw) { ackLocal('先输入一条直接指令，比如：com.ss.android.ugc.aweme', true); return; }
+  if (!remoteAllowed) { ackLocal('房主未开启远控', true); return; }
+  if (looksHighRisk(raw)) { ackLocal('高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感指令', true); return; }
+  if (raw.startsWith('{')) {
+    let o;
+    try { o = JSON.parse(raw); } catch(e) { ackLocal('JSON 格式不对', true); return; }
+    if (!o || !o.a) { ackLocal('JSON 里至少要有 a 动作字段', true); return; }
+    if (looksHighRisk(JSON.stringify(o))) { ackLocal('高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感指令', true); return; }
+    sendCtl(o, curMode);
+    return;
+  }
+  const keyMap = {
+    '返回':'back','后退':'back','back':'back',
+    '主页':'home','桌面':'home','home':'home',
+    '多任务':'recents','最近任务':'recents','recents':'recents',
+    '通知':'notifications','通知栏':'notifications','notifications':'notifications'
+  };
+  const kl = raw.toLowerCase();
+  if (keyMap[kl]) { sendCtl({a:'key', key:keyMap[kl]}, curMode); return; }
+  if (raw === '上滑') { sendCtl({a:'swipe', x1:0.5, y1:0.8, x2:0.5, y2:0.2, duration:300}, curMode); return; }
+  if (raw === '下滑') { sendCtl({a:'swipe', x1:0.5, y1:0.2, x2:0.5, y2:0.8, duration:300}, curMode); return; }
+  let m = raw.match(/^(?:输入|打字|写|text)\s+([\s\S]+)$/i);
+  if (m) {
+    const text = m[1].trim();
+    if (!text) { ackLocal('要输入的文字不能为空', true); return; }
+    if (looksHighRisk(text)) { ackLocal('高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感输入', true); return; }
+    sendCtl({a:'text', text}, curMode);
+    return;
+  }
+  m = raw.match(/^(?:长按|longpress|long)\s+([0-9]*\.?[0-9]+)[\s,，]+([0-9]*\.?[0-9]+)$/i);
+  if (m) {
+    const x = coordVal(m[1], false), y = coordVal(m[2], true);
+    if (isNaN(x) || isNaN(y)) { ackLocal('长按坐标无效：请用 0~1 或当前帧像素坐标', true); return; }
+    sendCtl({a:'long', x:r4(x), y:r4(y), duration:700}, curMode);
+    return;
+  }
+  m = raw.match(/^(?:点|点击|tap|click)\s+([0-9]*\.?[0-9]+)[\s,，]+([0-9]*\.?[0-9]+)$/i);
+  if (m) {
+    const x = coordVal(m[1], false), y = coordVal(m[2], true);
+    if (isNaN(x) || isNaN(y)) { ackLocal('点按坐标无效：请用 0~1 或当前帧像素坐标', true); return; }
+    sendCtl({a:'tap', x:r4(x), y:r4(y)}, curMode);
+    return;
+  }
+  m = raw.match(/^(?:滑|滑动|swipe|drag)\s+([0-9]*\.?[0-9]+)[\s,，]+([0-9]*\.?[0-9]+)[\s,，]+([0-9]*\.?[0-9]+)[\s,，]+([0-9]*\.?[0-9]+)(?:[\s,，]+([0-9]+))?$/i);
+  if (m) {
+    const x1=coordVal(m[1],false), y1=coordVal(m[2],true), x2=coordVal(m[3],false), y2=coordVal(m[4],true);
+    if ([x1,y1,x2,y2].some(v => isNaN(v))) { ackLocal('滑动坐标无效：请用 0~1 或当前帧像素坐标', true); return; }
+    const dur = m[5] ? Math.max(80, Math.min(3000, Number(m[5]))) : 300;
+    sendCtl({a:'swipe', x1:r4(x1), y1:r4(y1), x2:r4(x2), y2:r4(y2), duration:dur}, curMode);
+    return;
+  }
+  let pkg = raw;
+  m = raw.match(/^(?:打开|启动|open|start)\s+(.+)$/i);
+  if (m) pkg = m[1].trim();
+  if (/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(pkg)) {
+    sendCtl({a:'open', pkg:pkg}, curMode);
+    return;
+  }
+  ackLocal('不认识的指令：请输入 APP 包名（如 com.ss.android.ugc.aweme），或 点 x y / 滑 x1 y1 x2 y2 / 返回 / 输入 文字 / JSON', true);
+}
+const cmdBtnEl = $('cmdBtn');
+if (cmdBtnEl) cmdBtnEl.onclick = () => { runDirectCommand($('cmdInput').value); };
+const cmdInputEl = $('cmdInput');
+if (cmdInputEl) cmdInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runDirectCommand(cmdInputEl.value); } });
+
 const hdBtnEl = $('hdBtn');
 if (hdBtnEl) hdBtnEl.onclick = () => {
   const src = $('screen').src;

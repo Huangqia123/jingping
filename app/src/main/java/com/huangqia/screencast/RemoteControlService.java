@@ -2,9 +2,12 @@ package com.huangqia.screencast;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.app.KeyguardManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Path;
 import android.os.Bundle;
 import android.os.Handler;
@@ -16,6 +19,10 @@ import android.view.accessibility.AccessibilityNodeInfo;
 
 import org.json.JSONObject;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
 /**
  * 远程操控执行器：只有房主在 App 里手动打开「远控」并且系统开启本无障碍服务时，
  * MainActivity 才会把 MQTT 控制指令交到这里执行。
@@ -24,6 +31,8 @@ public class RemoteControlService extends AccessibilityService {
 
     private static volatile RemoteControlService instance;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Pattern PKG_RE = Pattern.compile("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$");
+    private static final Pattern SENSITIVE_RE = Pattern.compile("(?i)(支付密码|锁屏密码|银行卡|信用卡|卡号|CVV|安全码|验证码|支付口令|开屏密码|解锁密码)");
 
     public static boolean isReady() {
         return instance != null;
@@ -108,27 +117,59 @@ public class RemoteControlService extends AccessibilityService {
         return performGlobalAction(action);
     }
 
-    /** 在当前焦点输入框里写入文字；没有焦点输入框就找第一个可编辑节点。 */
-    private boolean inputText(String text) {
-        AccessibilityNodeInfo root = null;
+    private boolean isDeviceLocked() {
         try {
-            root = getRootInActiveWindow();
+            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 打开指定包名的应用；要求设备已安装且有 Launcher 入口。 */
+    private String launchPackage(String pkg) {
+        if (pkg == null) pkg = "";
+        pkg = pkg.trim();
+        if (!PKG_RE.matcher(pkg).matches()) return "APP 包名格式不对，例如 com.ss.android.ugc.aweme";
+        if (pkg.equals(getPackageName())) return "不能通过远控打开镜屏自身";
+        if (isDeviceLocked()) return "设备已锁屏，无法打开应用";
+        Intent it;
+        try {
+            it = getPackageManager().getLaunchIntentForPackage(pkg);
+        } catch (Throwable e) {
+            return "读取应用信息失败：" + e.getClass().getSimpleName();
+        }
+        if (it == null) return "设备未安装该应用或没有启动入口：" + pkg;
+        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        try {
+            startActivity(it);
+            return null;
+        } catch (Throwable e) {
+            return "打开应用失败：" + e.getClass().getSimpleName();
+        }
+    }
+
+    /** 在当前焦点输入框里写入文字；拒绝密码输入框。返回 null 表示成功，否则返回拒绝/失败原因。 */
+    private String inputTextSafe(String text) {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
             AccessibilityNodeInfo focus = root == null ? null : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
             if (focus == null && root != null) focus = findEditable(root, 0);
-            if (focus == null) return false;
-            if (focus.isEditable()) {
-                Bundle args = new Bundle();
-                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-                if (focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
-            }
+            if (focus == null) return "未找到可输入的焦点输入框";
+            if (focus.isPassword()) return "密码输入框不支持远控输入";
+            if (!focus.isEditable()) return "当前焦点不支持文字输入";
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+            if (focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return null;
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("jingping", text));
-                if (focus.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return true;
+                if (focus.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return null;
             }
-        } catch (Throwable ignored) {
+            return "文字输入失败（目标输入框拒绝写入）";
+        } catch (Throwable e) {
+            return "文字输入失败：" + e.getClass().getSimpleName();
         }
-        return false;
     }
 
     private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node, int depth) {
@@ -153,6 +194,7 @@ public class RemoteControlService extends AccessibilityService {
     public static String execute(final JSONObject o) {
         if (instance == null) return "无障碍服务未开启";
         final String a = o.optString("a", "");
+        if (instance.isDeviceLocked()) return "设备已锁屏，无法执行远控操作";
         final double x = o.optDouble("x", 0.5);
         final double y = o.optDouble("y", 0.5);
         final double x1 = o.optDouble("x1", 0.5);
@@ -162,6 +204,44 @@ public class RemoteControlService extends AccessibilityService {
         final long dur = o.optLong("duration", 300);
         final String text = o.optString("text", "");
         final String key = o.optString("key", "");
+
+        if ("open".equals(a) || "launch".equals(a) || "app".equals(a)) {
+            String pkg = o.optString("pkg", o.optString("package", o.optString("app", ""))).trim();
+            final String[] err = {null};
+            final boolean[] done = {false};
+            final String fp = pkg;
+            final CountDownLatch latch = new CountDownLatch(1);
+            MAIN.post(new Runnable() {
+                @Override public void run() {
+                    if (instance == null) err[0] = "无障碍服务未开启";
+                    else err[0] = instance.launchPackage(fp);
+                    done[0] = true;
+                    latch.countDown();
+                }
+            });
+            try { latch.await(1800, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+            return done[0] ? err[0] : "打开应用超时";
+        }
+
+        if ("text".equals(a)) {
+            final String safeText = text == null ? "" : text;
+            if (SENSITIVE_RE.matcher(safeText).find()) {
+                return "高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感输入";
+            }
+            final String[] err = {null};
+            final boolean[] done = {false};
+            final CountDownLatch latch = new CountDownLatch(1);
+            MAIN.post(new Runnable() {
+                @Override public void run() {
+                    if (instance == null) err[0] = "无障碍服务未开启";
+                    else err[0] = instance.inputTextSafe(safeText);
+                    done[0] = true;
+                    latch.countDown();
+                }
+            });
+            try { latch.await(1800, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+            return done[0] ? err[0] : "文字输入超时";
+        }
 
         MAIN.post(new Runnable() {
             @Override public void run() {
@@ -179,8 +259,6 @@ public class RemoteControlService extends AccessibilityService {
                         float delta = (float) o.optDouble("delta", 0.35);
                         float dir = o.optString("dir", "down").equals("up") ? 1f : -1f;
                         instance.swipe(cx, cy, cx, cy + dir * delta, 280);
-                    } else if ("text".equals(a)) {
-                        instance.inputText(text == null ? "" : text);
                     } else if ("key".equals(a)) {
                         instance.global(key);
                     }
@@ -189,7 +267,7 @@ public class RemoteControlService extends AccessibilityService {
         });
         if ("tap".equals(a) || "click".equals(a) || "long".equals(a) || "longpress".equals(a)
                 || "swipe".equals(a) || "drag".equals(a) || "scroll".equals(a)
-                || "text".equals(a) || "key".equals(a)) {
+                || "key".equals(a)) {
             return null;
         }
         return "未知动作：" + a;
