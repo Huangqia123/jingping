@@ -23,11 +23,18 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
 .remote{margin:0 0 10px;padding:10px;border:1px solid var(--line);border-radius:12px;background:#10141a}
 .rhead{display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:11px;color:var(--dim);margin-bottom:8px}
 .rhead b{color:var(--txt);font-size:13px}
-.rhead span{text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rhead span{text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.rhead .hdbtn{background:#123023;border:1px solid #1f6f4a;color:#3ddc97;border-radius:7px;padding:3px 8px;font-size:11px;cursor:pointer;white-space:nowrap}
+.rhead .hdbtn:disabled{opacity:.4;cursor:not-allowed}
 .screenBox{position:relative;background:#07090c;border:1px solid var(--line);border-radius:10px;min-height:180px;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
 .screenBox img{max-width:100%;max-height:44vh;display:none;user-select:none;-webkit-user-drag:none;touch-action:none;cursor:crosshair}
 .screenBox.locked img{opacity:.5;cursor:not-allowed}
 .screenTip{font-size:12px;color:var(--dim);padding:20px;text-align:center;line-height:1.8}
+.hdOverlay{position:fixed;inset:0;z-index:999;background:rgba(0,0,0,.95);display:none;align-items:center;justify-content:center;padding:14px}
+.hdOverlay.on{display:flex}
+.hdOverlay img{max-width:96vw;max-height:calc(100vh - 78px);width:auto;height:auto;border-radius:8px;background:#000;box-shadow:0 0 28px rgba(0,0,0,.65)}
+.hdBar{position:absolute;top:12px;left:0;right:0;display:flex;justify-content:center;align-items:center;gap:10px;font-size:12px;color:#cfd8e3;z-index:1000}
+.hdBar button{background:#1b2028;border:1px solid var(--line);color:#3ddc97;border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer}
 .modes{display:flex;gap:6px;align-items:center;margin-top:8px}
 .modes button,.keys button{background:#1b2028;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:7px 10px;font-size:12px;cursor:pointer}
 .modes button.on{background:var(--blue);border-color:var(--blue);color:#fff}
@@ -89,6 +96,7 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
   <div class="remote" id="remote">
     <div class="rhead">
       <b>实时画面 & 远控</b>
+      <button id="hdBtn" class="hdbtn" disabled title="仅网页端显示，不改变手机采集">1080P 高清</button>
       <span id="rstate">等待连接</span>
     </div>
     <div class="screenBox locked" id="screenBox">
@@ -107,7 +115,7 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
         <button data-key="recents" disabled>多任务</button>
         <button id="btnText" disabled>输入文字</button>
       </div>
-      <div class="tip">直接在上方画面点按 / 长按 / 拖动，实时操控已开启「远控」的设备。</div>
+      <div class="tip">直接在上方画面点按 / 长按 / 拖动，实时操控已开启「远控」的设备。点上方「1080P 高清」可全屏查看原始画质（仅网页端显示，不改变手机采集）。</div>
     </div>
     <div id="agentPane" class="pane" hidden>
       <div class="agentRow">
@@ -125,6 +133,10 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
 
   <div class="list" id="list"></div>
 
+  <div class="hdOverlay" id="hdOverlay" aria-hidden="true">
+    <div class="hdBar"><span id="hdInfo">原始画质</span><button id="hdClose">关闭</button></div>
+    <img id="hdScreen" alt="房主实时屏幕（1080P 高清）" />
+  </div>
   <div class="send">
     <button class="pic" id="pic">图片</button>
     <input id="msg" placeholder="发消息给手机端…" autocomplete="off" />
@@ -245,6 +257,12 @@ function onFrame(raw){
   img.src = o.d;
   img.style.display = 'block';
   $('screenTip').style.display = 'none';
+  const hd = $('hdScreen');
+  if (hd) hd.src = o.d;
+  const hdBtn = $('hdBtn');
+  if (hdBtn) hdBtn.disabled = false;
+  const hdInfo = $('hdInfo');
+  if (hdInfo) hdInfo.textContent = '原始画质 ' + (o.w || '?') + '×' + (o.h || '?') + ' · ' + stamp(o.t || now());
   frameInfo = '画面 ' + (o.w || '?') + '×' + (o.h || '?') + ' · ' + stamp(o.t || now());
   updateRemoteState();
 }
@@ -281,6 +299,12 @@ function resetRemoteUI(){
   const img = $('screen');
   img.removeAttribute('src');
   img.style.display = 'none';
+  const hd = $('hdScreen');
+  if (hd) hd.removeAttribute('src');
+  const hdBtn = $('hdBtn');
+  if (hdBtn) hdBtn.disabled = true;
+  const hdOverlay = $('hdOverlay');
+  if (hdOverlay) hdOverlay.classList.remove('on');
   $('screenTip').style.display = 'block';
   $('screenTip').textContent = '连接后等待房主点「开始共享」…';
   $('ack').textContent = '未开启远控';
@@ -515,6 +539,18 @@ screenEl.addEventListener('pointerup', e => {
 });
 screenEl.addEventListener('pointercancel', () => { drag = null; });
 screenEl.addEventListener('contextmenu', e => e.preventDefault());
+const hdBtnEl = $('hdBtn');
+if (hdBtnEl) hdBtnEl.onclick = () => {
+  const src = $('screen').src;
+  if (!src) return;
+  $('hdScreen').src = src;
+  $('hdOverlay').classList.add('on');
+};
+const hdCloseEl = $('hdClose');
+if (hdCloseEl) hdCloseEl.onclick = () => $('hdOverlay').classList.remove('on');
+const hdOverlayEl = $('hdOverlay');
+if (hdOverlayEl) hdOverlayEl.onclick = (e) => { if (e.target === hdOverlayEl) hdOverlayEl.classList.remove('on'); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') hdOverlayEl.classList.remove('on'); });
 updateRemoteUI();
 
 /* 公共 broker 不保留消息，App 端每 2.4 秒重播一次远控状态；8 秒没心跳自动重新上锁 */
