@@ -519,13 +519,14 @@ public class MainActivity extends AppCompatActivity {
     private void accountCenter() {
         new AlertDialog.Builder(this)
                 .setTitle("账号")
-                .setItems(new CharSequence[]{"本地账号（改名 / 换头像）", "GitHub 账号（登录获取头像）", "重新拉取 GitHub 头像", "退出 GitHub 账号"}, new DialogInterface.OnClickListener() {
+                .setItems(new CharSequence[]{"本地账号（改名 / 换头像）", "GitHub 账号（浏览器登录）", "粘贴 GitHub Token 登录", "重新拉取 GitHub 头像", "退出 GitHub 账号"}, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         if (which == 0) setupAccount(false);
                         else if (which == 1) githubLogin();
-                        else if (which == 2) refreshGhAvatar(true);
+                        else if (which == 2) githubTokenLogin();
+                        else if (which == 3) refreshGhAvatar(true);
                         else {
-                            getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                            getSharedPreferences(GitHubAuth.PREF, MODE_PRIVATE).edit()
                                     .remove("gh_token").remove("gh_login").apply();
                             Toast.makeText(MainActivity.this, "已退出 GitHub，本地账号保留，浏览照旧", Toast.LENGTH_LONG).show();
                         }
@@ -537,7 +538,7 @@ public class MainActivity extends AppCompatActivity {
     private void githubLogin() {
         final AlertDialog wait = new AlertDialog.Builder(this)
                 .setTitle("正在连 GitHub")
-                .setMessage("马上跳到浏览器，登录并点「Authorize」就行。")
+                .setMessage("正在申请设备验证码，网络不稳会自动重试。稍后跳到浏览器，登录并点「Authorize」就行。")
                 .setCancelable(false)
                 .create();
         wait.show();
@@ -556,44 +557,127 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             @Override public void onDone(final String login, final String avatarUrl) {
-                Toast.makeText(MainActivity.this, "授权成功，正在拉资料…", Toast.LENGTH_SHORT).show();
-                new Thread(new Runnable() {
-                    @Override public void run() {
-                        try {
-                            java.io.InputStream in = openAvatar(avatarUrl);
-                            if (in == null) throw new Exception("头像全部通道都失败");
-                            java.io.File f = new java.io.File(getFilesDir(), "avatar_gh.jpg");
-                            java.io.FileOutputStream out = new java.io.FileOutputStream(f);
-                            byte[] buf = new byte[8192];
-                            int n;
-                            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                            out.close(); in.close();
-                            avatarFile = f.getAbsolutePath();
-                            myName = login;
-                            getSharedPreferences(PREF, MODE_PRIVATE).edit()
-                                    .putString("avatar", avatarFile)
-                                    .putString("nick", myName).apply();
-                            runOnUiThread(new Runnable() { @Override public void run() {
-                                nickTv.setText(myName);
-                                showAvatar();
-                                buildMyAvatar();
-                                renderHistory();
-                                Toast.makeText(MainActivity.this, "已绑定 GitHub：" + myName, Toast.LENGTH_SHORT).show();
-                            }});
-                        } catch (Exception e) {
-                            runOnUiThread(new Runnable() { @Override public void run() {
-                                Toast.makeText(MainActivity.this, "头像下载失败，名字已更新", Toast.LENGTH_SHORT).show();
-                                nickTv.setText(myName); buildMyAvatar(); renderHistory();
-                            }});
-                        }
-                    }
-                }).start();
+                finishGhLogin(login, avatarUrl);
             }
             @Override public void onError(final String msg) {
                 wait.dismiss();
                 Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
             }
         });
+    }
+
+    private void githubTokenLogin() {
+        final EditText et = new EditText(this);
+        et.setHint("ghp_... 或 github_pat_...");
+        et.setSingleLine(true);
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(10), dp(24), 0);
+
+        TextView tip = new TextView(this);
+        tip.setText("浏览器登录一直超时时可用这个兜底。在 GitHub 生成 Personal Access Token（勾选 read:user），粘贴到这里。");
+        tip.setTextSize(13);
+        tip.setTextColor(Color.parseColor("#8b98a8"));
+        tip.setPadding(0, 0, 0, dp(12));
+        box.addView(tip);
+        box.addView(et);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("GitHub Token 登录")
+                .setView(box)
+                .setPositiveButton("登录", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override public void onShow(DialogInterface d) {
+                dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        String tok = et.getText().toString().trim();
+                        if (tok.isEmpty()) {
+                            et.setError("先粘贴 Token");
+                            return;
+                        }
+                        dlg.dismiss();
+                        githubTokenLoginWith(tok);
+                    }
+                });
+            }
+        });
+        dlg.show();
+    }
+
+    private void githubTokenLoginWith(final String tok) {
+        final AlertDialog wait = new AlertDialog.Builder(this)
+                .setTitle("正在验证 Token")
+                .setMessage("连不上时会自动重试，请稍等…")
+                .setCancelable(false)
+                .create();
+        wait.show();
+        new GitHubAuth().loginWithToken(this, tok, new GitHubAuth.Callback() {
+            @Override public void onCode(String userCode, String verificationUri) {}
+            @Override public void onDone(String login, String avatarUrl) {
+                wait.dismiss();
+                finishGhLogin(login, avatarUrl);
+            }
+            @Override public void onError(String msg) {
+                wait.dismiss();
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void finishGhLogin(final String login, final String avatarUrl) {
+        final String safeLogin = TextUtils.isEmpty(login) ? "GitHub 用户" : login;
+        Toast.makeText(MainActivity.this, "授权成功，正在拉资料…", Toast.LENGTH_SHORT).show();
+        if (TextUtils.isEmpty(avatarUrl)) {
+            myName = safeLogin;
+            getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                    .putString("nick", myName).apply();
+            nickTv.setText(myName);
+            showAvatar();
+            buildMyAvatar();
+            renderHistory();
+            Toast.makeText(MainActivity.this, "已绑定 GitHub：" + myName + "（资料稍后自动同步）", Toast.LENGTH_SHORT).show();
+            refreshGhAvatar(false);
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    java.io.InputStream in = openAvatar(avatarUrl);
+                    if (in == null) throw new Exception("头像全部通道都失败");
+                    java.io.File f = new java.io.File(getFilesDir(), "avatar_gh.jpg");
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(f);
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    out.close(); in.close();
+                    avatarFile = f.getAbsolutePath();
+                    myName = safeLogin;
+                    getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                            .putString("avatar", avatarFile)
+                            .putString("nick", myName).apply();
+                    runOnUiThread(new Runnable() { @Override public void run() {
+                        nickTv.setText(myName);
+                        showAvatar();
+                        buildMyAvatar();
+                        renderHistory();
+                        Toast.makeText(MainActivity.this, "已绑定 GitHub：" + myName, Toast.LENGTH_SHORT).show();
+                    }});
+                } catch (Exception e) {
+                    runOnUiThread(new Runnable() { @Override public void run() {
+                        myName = safeLogin;
+                        getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                                .putString("nick", myName).apply();
+                        Toast.makeText(MainActivity.this, "头像下载失败，名字已更新", Toast.LENGTH_SHORT).show();
+                        nickTv.setText(myName); buildMyAvatar(); renderHistory();
+                    }});
+                }
+            }
+        }).start();
     }
 
 
