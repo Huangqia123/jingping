@@ -37,7 +37,7 @@
 - **AI Agent 模式**：页面内可发 JSON 指令；外部 Agent 也可以直接向 `dbt/ctl/<roomKey>` 发 MQTT JSON
 - **直接指令（网页端）**：输入区可直接输入 APP 包名（如 `com.ss.android.ugc.aweme`）或 `打开 包名` 启动应用；还支持 `点 x y`、`长按 x y`、`滑 x1 y1 x2 y2 [毫秒]`、`上滑/下滑`、`返回/主页/多任务/通知`、`输入 文字`、`sh 命令`、JSON 指令
 - **Shizuku ADB Shell（2.12.0+）**：手机安装并启动 Shizuku 后，在镜屏顶部点「ADB」授权；远控开启且非锁屏时，网页端 `sh <命令>` 或外部 Agent 发送 `{"s":"ctl","mode":"agent","a":"sh","cmd":"id"}`，App 以 shell（UID 2000）执行，回执附带 `out` 与 `code`
-- **拖文件到手机（2.12.1+）**：远控开启时，把电脑上的文件拖进网页端「拖文件到手机」区域（或点击选择），网页按 48KB 分块经 `dbt/ctl/<roomKey>` 发送；App 拼接完成后写入公共 `Download/JingpingInbox/` 并通过 `dbt/ack/<roomKey>` 回执真实路径（`{"s":"ack","a":"file","ok":true,"id":"...","out":"/storage/emulated/0/Download/JingpingInbox/..."}`）。单文件上限 200MB；APK 保存后可直接 `sh pm install -r <路径>`
+- **拖文件到手机（2.12.1+）**：远控开启时，把电脑上的文件拖进网页端「拖文件到手机」区域（或点击选择），网页按 32KB 分块经 `dbt/ctl/<roomKey>` 发送；App 拼接完成后写入公共 `Download/JingpingInbox/` 并通过 `dbt/ack/<roomKey>` 回执真实路径（`{"s":"ack","a":"file","ok":true,"id":"...","out":"/storage/emulated/0/Download/JingpingInbox/..."}`）。单文件上限 200MB；APK 保存后可直接 `sh pm install -r <路径>`
 - **安全限制**：锁屏状态不执行远控；密码输入框拒绝文字输入；银行卡/支付密码/验证码等敏感指令直接拦截（返回 `ok:false` + `why`）
 
 控制指令（QoS 1，不保留）：

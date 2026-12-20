@@ -711,7 +711,7 @@ function setFileState(msg, color){
 }
 async function publishFileChunk(topic, payload){
   let lastErr = null;
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let attempt = 0; attempt < 20; attempt++) {
     if (!client || !client.connected) {
       await new Promise(r => setTimeout(r, 500));
       continue;
@@ -726,7 +726,7 @@ async function publishFileChunk(topic, payload){
           if (err) reject(err instanceof Error ? err : new Error(String(err)));
           else resolve();
         };
-        const tm = setTimeout(() => finish(new Error('MQTT 发布超时')), 10000);
+        const tm = setTimeout(() => finish(new Error('MQTT 发布超时')), 15000);
         try {
           client.publish(topic, payload, { qos: 1, retain: false }, finish);
         } catch (e) { finish(e); }
@@ -734,7 +734,7 @@ async function publishFileChunk(topic, payload){
       return;
     } catch (e) {
       lastErr = e;
-      await new Promise(r => setTimeout(r, 600));
+      await new Promise(r => setTimeout(r, 500));
     }
   }
   throw lastErr || new Error('网页端 MQTT 未连接');
@@ -758,7 +758,7 @@ async function sendFileToPhone(file){
   try {
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
-    const CHUNK = 48 * 1024;
+    const CHUNK = 32 * 1024;
     const chunks = Math.ceil(bytes.length / CHUNK);
     if (chunks > 20000) throw new Error('分块过多');
     const fid = myId + '_f_' + now() + '_' + Math.random().toString(36).slice(2, 6);
@@ -794,7 +794,7 @@ async function sendFileToPhone(file){
       }
     };
     const workers = [];
-    for (let w = 0; w < 4; w++) workers.push(worker());
+    for (let w = 0; w < 2; w++) workers.push(worker());
     try {
       await Promise.all(workers);
     } catch (e) {
