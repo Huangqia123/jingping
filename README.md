@@ -24,6 +24,7 @@
 | 2.11.8 | 网页端新增「直接指令」输入口与 1080P 原始画质全屏查看；App 支持按包名打开 APP（`open`）；拒绝锁屏/密码框/银行卡支付密码等高危远控 |
 | 2.12.0 | 接入 Shizuku：App 顶部新增「ADB」授权按钮；远控开启时可从网页端 / AI Agent 执行 `sh` 安卓 Shell（UID 2000），回执带 stdout/stderr 与 exit code；网页端支持 `sh 命令` 直接指令、输出框与 `?mode=agent` 自动进入 AI Agent 模式 |
 | 2.12.1 | 网页端新增「拖文件到手机」：电脑本机文件直接拖入/点选，经 MQTT 分块传输到 App，自动保存到公共 `Download/JingpingInbox/` 并回执真实路径，可接 `sh` 安装 APK；单文件上限 200MB |
+| 2.12.2 | 远控状态心跳改非 retained，避免 App 被杀后网页端误判；新增 `--ez auto_remote true` 本机 intent 开关（无障碍已开时启动即开启远控），便于升级安装后自动恢复远控 / 文件接收 |
 
 ## 反向远控（2.11.6+）
 

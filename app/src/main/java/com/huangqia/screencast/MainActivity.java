@@ -385,6 +385,25 @@ public class MainActivity extends AppCompatActivity {
                 ui.postDelayed(this, 6000);
             }
         }, 6000);
+        handleAutoRemote(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleAutoRemote(intent);
+    }
+
+    /** 本机 shell/ADB 可用 intent 显式开启远控（需无障碍已授权）：am start ... --ez auto_remote true */
+    private void handleAutoRemote(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra("auto_remote", false)) return;
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!remoteCtrlOn && isAccessibilityEnabled()) {
+                    setRemoteControl(true, false);
+                }
+            }
+        }, 600);
     }
 
     private void initTts() {
@@ -1047,7 +1066,7 @@ public class MainActivity extends AppCompatActivity {
                     j.put("t", System.currentTimeMillis());
                     MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
                     m.setQos(1);
-                    m.setRetained(true);
+                    m.setRetained(false);
                     mqtt.publish(stTopic, m);
                 } catch (Throwable ignored) {}
             }
