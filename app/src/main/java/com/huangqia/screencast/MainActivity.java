@@ -13,6 +13,8 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
+import android.content.ComponentName;
+import android.provider.Settings;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -88,6 +90,11 @@ public class MainActivity extends AppCompatActivity {
     private ChatStore store;
     private TextView rxLine;
     private int rxCount = 0;
+    private TextView btnCtrl;
+    private volatile boolean remoteCtrlOn = false;
+    private int ctrlRxCount = 0;
+    private final Set<String> ctrlIds = Collections.synchronizedSet(new LinkedHashSet<String>());
+    private volatile long lastCtrlNotify = 0L;
     private ImageView avatar;
     private TextView nickTv;
     private String myName = "";
@@ -117,6 +124,8 @@ public class MainActivity extends AppCompatActivity {
         public void run() {
             refreshStatus();
             tickCount++;
+            // 公共 broker 不保留消息：远控中每 ~2.4 秒重播一次状态，后进来的网页 / Agent 也能发现
+            if (tickCount % 3 == 0 && remoteCtrlOn) publishCtlState(true);
             if (tickCount % 12 == 0) {
                 boolean up = false;
                 try { up = (mqtt != null && mqtt.isConnected()); } catch (Exception ignored) {}
@@ -204,6 +213,10 @@ public class MainActivity extends AppCompatActivity {
         });
         findViewById(R.id.btn_plaza).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showPlaza(); }
+        });
+        btnCtrl = findViewById(R.id.btn_ctrl);
+        btnCtrl.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleRemoteControl(); }
         });
 
         channelInput.addTextChangedListener(new android.text.TextWatcher() {
@@ -316,6 +329,7 @@ public class MainActivity extends AppCompatActivity {
                     if (mqtt != null && mqtt.isConnected()) {
                         mqtt.subscribe(chatTopic(), 1);
                         mqtt.subscribe("dbt/msg/+", 1);
+                        if (remoteCtrlOn) mqtt.subscribe(controlTopic(), 1);
                     }
                 } catch (Exception ignored) {}
                 ui.postDelayed(this, 6000);
@@ -789,6 +803,7 @@ public class MainActivity extends AppCompatActivity {
         String c = channelInput.getText().toString().trim();
         if (TextUtils.isEmpty(c)) c = channel;
         if (!c.equals(channel)) {
+            if (remoteCtrlOn) setRemoteControl(false, false);
             channel = c;
             getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("channel", c).apply();
             connectChat();
@@ -796,15 +811,199 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /* ---------- 反向远控（房主手动开启） ---------- */
+
+    private boolean isAccessibilityEnabled() {
+        if (RemoteControlService.isReady()) return true;
+        try {
+            ComponentName cn = new ComponentName(this, RemoteControlService.class);
+            String enabled = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled != null) {
+                for (String s : enabled.split(":")) {
+                    if (s.equalsIgnoreCase(cn.flattenToString())
+                            || s.equalsIgnoreCase(cn.flattenToShortString())) return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private void refreshCtrlButton() {
+        if (btnCtrl == null) return;
+        btnCtrl.setText(remoteCtrlOn ? "远控中" : "远控");
+        btnCtrl.setTextColor(remoteCtrlOn ? Color.parseColor("#ff5252") : Color.parseColor("#8b98a8"));
+    }
+
+    private void toggleRemoteControl() {
+        if (remoteCtrlOn) {
+            setRemoteControl(false, true);
+            return;
+        }
+        if (!isAccessibilityEnabled()) {
+            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("先开启无障碍服务")
+                    .setMessage("远控需要通过系统「无障碍」执行点击、滑动和输入。\n\n下一步：在列表找到「镜屏」并打开，然后回到这里再点「远控」。")
+                    .setPositiveButton("去设置", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            try {
+                                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                            } catch (Throwable t) {
+                                Toast.makeText(MainActivity.this, "打不开设置，请手动到 系统设置 → 无障碍", Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("开启远程操控？")
+                .setMessage("房间 " + roomKey() + " 里的对方（真人或 AI Agent）可以：点击、滑动、返回/主页、输入文字。\n\n你可以随时再点一次「远控中」立即关闭；换房间或改口令也会自动关闭。")
+                .setPositiveButton("开启", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        if (!isAccessibilityEnabled()) {
+                            Toast.makeText(MainActivity.this, "无障碍服务还没开", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        setRemoteControl(true, true);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void setRemoteControl(final boolean on, boolean announce) {
+        if (remoteCtrlOn == on) {
+            refreshCtrlButton();
+            if (on) publishCtlState(true);
+            return;
+        }
+        remoteCtrlOn = on;
+        refreshCtrlButton();
+        final String rk = roomKey();
+        final String ctlTopic = "dbt/ctl/" + rk;
+        publishCtlState(on);
+        mqttExec.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (mqtt != null && mqtt.isConnected()) {
+                        if (on) mqtt.subscribe(ctlTopic, 1);
+                        else {
+                            try { mqtt.unsubscribe(ctlTopic); } catch (Throwable ignored) {}
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
+        if (announce) {
+            Toast.makeText(this, on ? "远控已开启：仅当前房间，可随时再点关闭" : "远控已关闭", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void publishCtlState(final boolean on) {
+        final String rk = roomKey();
+        final String stTopic = "dbt/ctlstate/" + rk;
+        mqttExec.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (mqtt == null || !mqtt.isConnected()) return;
+                    JSONObject j = new JSONObject();
+                    j.put("s", "ctlstate");
+                    j.put("on", on);
+                    j.put("acc", RemoteControlService.isReady());
+                    j.put("room", rk);
+                    j.put("t", System.currentTimeMillis());
+                    MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
+                    m.setQos(1);
+                    m.setRetained(true);
+                    mqtt.publish(stTopic, m);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private void publishCtlAck(final String id, final String a, final boolean ok,
+                               final String why, final String mode) {
+        final String ackTopic = ctlAckTopic();
+        try {
+            JSONObject j = new JSONObject();
+            j.put("s", "ack");
+            j.put("id", id == null ? "" : id);
+            j.put("a", a == null ? "" : a);
+            j.put("ok", ok);
+            j.put("mode", mode == null ? "human" : mode);
+            if (!ok && why != null && !why.isEmpty()) j.put("why", why);
+            j.put("t", System.currentTimeMillis());
+            final MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
+            m.setQos(0);
+            m.setRetained(false);
+            mqttExec.execute(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (mqtt != null && mqtt.isConnected()) mqtt.publish(ackTopic, m);
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    /** MQTT 回调线程收到控制指令：校验开关、去重、交给 RemoteControlService。 */
+    private void onControlMessage(String raw) {
+        JSONObject o;
+        try { o = new JSONObject(raw); } catch (Throwable e) { return; }
+        if (!"ctl".equals(o.optString("s"))) return;
+        String mode = "agent".equals(o.optString("mode")) ? "agent" : "human";
+        String a = o.optString("a", "");
+        String id = o.optString("id", "");
+        long now = System.currentTimeMillis();
+        if (id.isEmpty()) id = "noid_" + now;
+        if (id.length() > 80) id = id.substring(0, 80);
+        synchronized (ctrlIds) {
+            if (!ctrlIds.add(id)) return;
+            while (ctrlIds.size() > 256) {
+                java.util.Iterator<String> it = ctrlIds.iterator();
+                if (it.hasNext()) { it.next(); it.remove(); } else break;
+            }
+        }
+        if (!remoteCtrlOn) return;
+        String err = null;
+        if (!RemoteControlService.isReady()) {
+            err = "无障碍服务未开启";
+        } else {
+            err = RemoteControlService.execute(o);
+        }
+        final boolean ok = err == null;
+        if (ok) {
+            ctrlRxCount++;
+            final String label = ("agent".equals(mode) ? "AI Agent" : "真人") + " · " + a;
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (rxLine != null) {
+                        rxLine.setText("收到 " + rxCount + " 条 · 远控 " + ctrlRxCount + " 次 · " + label);
+                    }
+                }
+            });
+        }
+        publishCtlAck(id, a, ok, err, mode);
+    }
+
     /* ---------- 聊天 ---------- */
 
     private String chatTopic() { return "dbt/msg/" + roomKey(); }
+    private String controlTopic() { return "dbt/ctl/" + roomKey(); }
+    private String ctlStateTopic() { return "dbt/ctlstate/" + roomKey(); }
+    private String ctlAckTopic() { return "dbt/ack/" + roomKey(); }
 
     /** 订阅带重试：连接刚建立时 Paho 偶发抛 MqttException，等 1.5 秒再补一次 */
     private void subscribeSafe(final int attempt) {
         if (mqtt == null || !mqtt.isConnected()) return;
         boolean ok = true;
-        for (String t : new String[]{chatTopic(), "dbt/msg/+"}) {
+        java.util.List<String> topics = new java.util.ArrayList<String>();
+        topics.add(chatTopic());
+        topics.add("dbt/msg/+");
+        if (remoteCtrlOn) topics.add(controlTopic());
+        for (String t : topics) {
             try { mqtt.subscribe(t, 1); } catch (Throwable e) { ok = false; }
         }
         if (!ok) {
@@ -855,6 +1054,7 @@ public class MainActivity extends AppCompatActivity {
                 public void connectComplete(boolean reconnect, String serverURI) {
                     postChatState((reconnect ? "已重连 · " : "已连接 · ") + chatTopic());
                     subscribeSafe(1);
+                    if (remoteCtrlOn) publishCtlState(true);
                 }
 
                 @Override
@@ -864,10 +1064,18 @@ public class MainActivity extends AppCompatActivity {
 
                 @Override
                 public void messageArrived(String topic, MqttMessage message) {
+                    String raw = new String(message.getPayload());
+                    if (topic != null && topic.equals(controlTopic())) {
+                        onControlMessage(raw);
+                        return;
+                    }
+                    if (topic != null && (topic.startsWith("dbt/ack/") || topic.startsWith("dbt/ctlstate/"))) {
+                        return;
+                    }
                     if (topic != null && !topic.equals(chatTopic())) {
                         if (!topic.endsWith("/" + roomKey())) return;
                     }
-                    onRemoteMessage(new String(message.getPayload()));
+                    onRemoteMessage(raw);
                 }
 
                 @Override
@@ -1465,6 +1673,7 @@ public class MainActivity extends AppCompatActivity {
                 .setPositiveButton("保存", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         String p = pwd.getText().toString().trim();
+                        if (remoteCtrlOn && !p.equals(roomPwd)) setRemoteControl(false, false);
                         roomPwd = p;
                         roomPublic = pub.isChecked() && p.isEmpty();
                         getSharedPreferences(PREF, MODE_PRIVATE).edit()
@@ -1683,6 +1892,10 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         ui.removeCallbacks(tick);
+        if (remoteCtrlOn) {
+            remoteCtrlOn = false;
+            publishCtlState(false);
+        }
         super.onDestroy();
     }
 }

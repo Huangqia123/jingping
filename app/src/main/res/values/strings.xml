@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">镜屏</string>
+    <string name="accessibility_desc">仅在你手动点「远控」后，执行授权房间发来的点击、滑动、返回和文字输入；再点一次立即停用。</string>
 </resources>

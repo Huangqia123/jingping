@@ -19,6 +19,32 @@
 | 2.1.0 | 应用名与图标，MQTT `connectComplete` 重订阅、连接看门狗 |
 | 2.11.4 | GitHub 商店分页、网页端 MQTT 本地化、ANR 修复 |
 | 2.11.5 | GitHub 浏览器登录超时自动重试；资料接口超时不再中断授权；新增 Token 登录兜底；修复退出账号未清 token |
+| 2.11.6 | 网页端实时画面 + 反向远控：真人模式 / AI Agent 模式，支持点击、长按、滑动、返回/主页/多任务、输入文字；App 端「远控」开关 + 无障碍服务 |
+
+## 反向远控（2.11.6+）
+
+在手机 App 顶部点「远控」→ 按提示开启系统无障碍里的「镜屏」→ 再点「远控」确认开启（按钮变红「远控中」）。再点一次立即关闭；换房间或改口令也会自动关闭。
+
+网页端（`docs/chat.html`）连接同一个房间后：
+
+- **实时画面**：订阅 `dbt/scr/<roomKey>`，显示抓屏帧
+- **真人模式**：直接点按 / 长按 / 拖动画面，或点 返回 / 主页 / 多任务 / 输入文字
+- **AI Agent 模式**：页面内可发 JSON 指令；外部 Agent 也可以直接向 `dbt/ctl/<roomKey>` 发 MQTT JSON
+
+控制指令（QoS 1，不保留）：
+
+```json
+{"s":"ctl","id":"唯一id","mode":"human","a":"tap","x":0.5,"y":0.5}
+{"s":"ctl","id":"唯一id","mode":"agent","a":"swipe","x1":0.5,"y1":0.8,"x2":0.5,"y2":0.2,"duration":300}
+{"s":"ctl","id":"唯一id","mode":"agent","a":"long","x":0.5,"y":0.5,"duration":700}
+{"s":"ctl","id":"唯一id","mode":"agent","a":"text","text":"你好"}
+{"s":"ctl","id":"唯一id","mode":"agent","a":"key","key":"back"}
+```
+
+- 坐标 `x/y/x1/y1/x2/y2` 是 0~1 归一化屏幕坐标；`key` 支持 `back` / `home` / `recents` / `notifications`
+- App 端执行后向 `dbt/ack/<roomKey>` 回报 `{"s":"ack","id":"...","ok":true,"a":"tap","mode":"agent"}`
+- App 通过 `dbt/ctlstate/<roomKey>`（retained）广播 `{"s":"ctlstate","on":true,"acc":true,"room":"..."}`
+- 只有 App 端「远控中」且无障碍服务就绪时才执行；关闭后网页端立刻变为锁定
 
 ## 构建
 

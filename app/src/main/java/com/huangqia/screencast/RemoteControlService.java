@@ -1,0 +1,197 @@
+package com.huangqia.screencast;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Path;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.DisplayMetrics;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import org.json.JSONObject;
+
+/**
+ * 远程操控执行器：只有房主在 App 里手动打开「远控」并且系统开启本无障碍服务时，
+ * MainActivity 才会把 MQTT 控制指令交到这里执行。
+ */
+public class RemoteControlService extends AccessibilityService {
+
+    private static volatile RemoteControlService instance;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    public static boolean isReady() {
+        return instance != null;
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        instance = this;
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        // 不需要监听界面事件，只用来执行授权手势 / 输入
+    }
+
+    @Override
+    public void onInterrupt() {}
+
+    @Override
+    public void onDestroy() {
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+
+    private float clamp01(double v) {
+        if (Double.isNaN(v)) return 0f;
+        if (v < 0) return 0f;
+        if (v > 1) return 1f;
+        return (float) v;
+    }
+
+    private float[] screenSize() {
+        DisplayMetrics dm = new DisplayMetrics();
+        try {
+            android.view.WindowManager wm = (android.view.WindowManager) getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null && wm.getDefaultDisplay() != null) {
+                wm.getDefaultDisplay().getRealMetrics(dm);
+                return new float[]{dm.widthPixels, dm.heightPixels};
+            }
+        } catch (Throwable ignored) {}
+        dm = getResources().getDisplayMetrics();
+        return new float[]{dm.widthPixels, dm.heightPixels};
+    }
+
+    private boolean gesture(float x1, float y1, float x2, float y2, long durationMs) {
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+        long dur = Math.max(40L, Math.min(3000L, durationMs));
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(path, 0, dur);
+        GestureDescription gd = new GestureDescription.Builder().addStroke(stroke).build();
+        return dispatchGesture(gd, null, null);
+    }
+
+    private boolean tap(float nx, float ny, long durationMs) {
+        float[] sz = screenSize();
+        float x = clamp01(nx) * sz[0];
+        float y = clamp01(ny) * sz[1];
+        // 轻微 1px 位移，避免某些 Android 版本把零长度 Path 判成空手势
+        float ex = x >= sz[0] - 1 ? x - 1 : x + 1;
+        return gesture(x, y, ex, y, durationMs);
+    }
+
+    private boolean swipe(float nx1, float ny1, float nx2, float ny2, long durationMs) {
+        float[] sz = screenSize();
+        float x1 = clamp01(nx1) * sz[0];
+        float y1 = clamp01(ny1) * sz[1];
+        float x2 = clamp01(nx2) * sz[0];
+        float y2 = clamp01(ny2) * sz[1];
+        return gesture(x1, y1, x2, y2, durationMs);
+    }
+
+    private boolean global(String key) {
+        int action;
+        if ("back".equals(key)) action = GLOBAL_ACTION_BACK;
+        else if ("home".equals(key)) action = GLOBAL_ACTION_HOME;
+        else if ("recents".equals(key)) action = GLOBAL_ACTION_RECENTS;
+        else if ("notifications".equals(key)) action = GLOBAL_ACTION_NOTIFICATIONS;
+        else return false;
+        return performGlobalAction(action);
+    }
+
+    /** 在当前焦点输入框里写入文字；没有焦点输入框就找第一个可编辑节点。 */
+    private boolean inputText(String text) {
+        AccessibilityNodeInfo root = null;
+        try {
+            root = getRootInActiveWindow();
+            AccessibilityNodeInfo focus = root == null ? null : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focus == null && root != null) focus = findEditable(root, 0);
+            if (focus == null) return false;
+            if (focus.isEditable()) {
+                Bundle args = new Bundle();
+                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                if (focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true;
+            }
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("jingping", text));
+                if (focus.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 12) return null;
+        if (node.isEditable() && node.isVisibleToUser()) return node;
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo c = null;
+            try { c = node.getChild(i); } catch (Throwable ignored) {}
+            if (c == null) continue;
+            if (c.isEditable() && c.isVisibleToUser()) return c;
+            AccessibilityNodeInfo r = findEditable(c, depth + 1);
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    /**
+     * 执行一条控制 JSON。返回 null 表示已提交执行，否则返回失败原因。
+     * 手势类在真实设备上执行；没有无障碍实例时调用方已经拦截。
+     */
+    public static String execute(final JSONObject o) {
+        if (instance == null) return "无障碍服务未开启";
+        final String a = o.optString("a", "");
+        final double x = o.optDouble("x", 0.5);
+        final double y = o.optDouble("y", 0.5);
+        final double x1 = o.optDouble("x1", 0.5);
+        final double y1 = o.optDouble("y1", 0.5);
+        final double x2 = o.optDouble("x2", 0.5);
+        final double y2 = o.optDouble("y2", 0.5);
+        final long dur = o.optLong("duration", 300);
+        final String text = o.optString("text", "");
+        final String key = o.optString("key", "");
+
+        MAIN.post(new Runnable() {
+            @Override public void run() {
+                if (instance == null) return;
+                try {
+                    if ("tap".equals(a) || "click".equals(a)) {
+                        instance.tap((float) x, (float) y, 60);
+                    } else if ("long".equals(a) || "longpress".equals(a)) {
+                        instance.tap((float) x, (float) y, Math.max(500, dur));
+                    } else if ("swipe".equals(a) || "drag".equals(a)) {
+                        instance.swipe((float) x1, (float) y1, (float) x2, (float) y2,
+                                dur <= 0 ? 300 : dur);
+                    } else if ("scroll".equals(a)) {
+                        float cx = (float) x, cy = (float) y;
+                        float delta = (float) o.optDouble("delta", 0.35);
+                        float dir = o.optString("dir", "down").equals("up") ? 1f : -1f;
+                        instance.swipe(cx, cy, cx, cy + dir * delta, 280);
+                    } else if ("text".equals(a)) {
+                        instance.inputText(text == null ? "" : text);
+                    } else if ("key".equals(a)) {
+                        instance.global(key);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
+        if ("tap".equals(a) || "click".equals(a) || "long".equals(a) || "longpress".equals(a)
+                || "swipe".equals(a) || "drag".equals(a) || "scroll".equals(a)
+                || "text".equals(a) || "key".equals(a)) {
+            return null;
+        }
+        return "未知动作：" + a;
+    }
+}

@@ -19,7 +19,27 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
 .bar button{background:var(--blue);border:0;color:#fff;border-radius:9px;padding:10px 16px;font-size:13px;cursor:pointer}
 .bar button:disabled{opacity:.5}
 .state{font-size:11px;color:var(--dim);margin-bottom:8px;min-height:16px}
-.list{height:calc(100vh - 300px);min-height:320px;overflow-y:auto;padding:8px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.list{height:30vh;min-height:180px;overflow-y:auto;padding:8px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.remote{margin:0 0 10px;padding:10px;border:1px solid var(--line);border-radius:12px;background:#10141a}
+.rhead{display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:11px;color:var(--dim);margin-bottom:8px}
+.rhead b{color:var(--txt);font-size:13px}
+.rhead span{text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.screenBox{position:relative;background:#07090c;border:1px solid var(--line);border-radius:10px;min-height:180px;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
+.screenBox img{max-width:100%;max-height:44vh;display:none;user-select:none;-webkit-user-drag:none;touch-action:none;cursor:crosshair}
+.screenBox.locked img{opacity:.5;cursor:not-allowed}
+.screenTip{font-size:12px;color:var(--dim);padding:20px;text-align:center;line-height:1.8}
+.modes{display:flex;gap:6px;align-items:center;margin-top:8px}
+.modes button,.keys button{background:#1b2028;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:7px 10px;font-size:12px;cursor:pointer}
+.modes button.on{background:var(--blue);border-color:var(--blue);color:#fff}
+.modes button:disabled,.keys button:disabled{opacity:.4;cursor:not-allowed}
+.pane{margin-top:8px}
+.pane[hidden]{display:none!important}
+.keys{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.keys button.ghost{background:transparent;color:var(--dim)}
+.agentRow textarea{width:100%;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font:12px/1.5 ui-monospace,Menlo,monospace;outline:none;resize:vertical}
+.ack{margin-left:auto;font-size:10px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:48%}
+.tip{font-size:10.5px;color:var(--dim);margin-top:7px;line-height:1.7}
+.tip code{background:#1b2028;border-radius:4px;padding:1px 4px;font-size:10px}
 .row{display:flex;margin:6px 0}
 .row.mine{justify-content:flex-end}
 .bub{max-width:78%;padding:9px 12px 6px;border-radius:14px;background:#1a2029;word-break:break-word}
@@ -66,6 +86,43 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
   </div>
   <div class="state" id="state">未连接</div>
 
+  <div class="remote" id="remote">
+    <div class="rhead">
+      <b>实时画面 & 远控</b>
+      <span id="rstate">等待连接</span>
+    </div>
+    <div class="screenBox locked" id="screenBox">
+      <img id="screen" alt="房主实时屏幕" />
+      <div class="screenTip" id="screenTip">连接后等待房主点「开始共享」…</div>
+    </div>
+    <div class="modes">
+      <button id="mHuman" class="on">真人模式</button>
+      <button id="mAgent">AI Agent 模式</button>
+      <span class="ack" id="ack">未开启远控</span>
+    </div>
+    <div id="humanPane" class="pane">
+      <div class="keys">
+        <button data-key="back" disabled>返回</button>
+        <button data-key="home" disabled>主页</button>
+        <button data-key="recents" disabled>多任务</button>
+        <button id="btnText" disabled>输入文字</button>
+      </div>
+      <div class="tip">直接在上方画面点按 / 长按 / 拖动，实时操控已开启「远控」的设备。</div>
+    </div>
+    <div id="agentPane" class="pane" hidden>
+      <div class="agentRow">
+        <textarea id="agentJson" rows="2" placeholder='{"a":"tap","x":0.5,"y":0.5}  或  {"a":"swipe","x1":0.5,"y1":0.8,"x2":0.5,"y2":0.2,"duration":300}'></textarea>
+      </div>
+      <div class="keys">
+        <button id="agentSend" disabled>发送给设备</button>
+        <button class="ghost" data-agent='{"a":"tap","x":0.5,"y":0.5}' disabled>点中心</button>
+        <button class="ghost" data-agent='{"a":"key","key":"back"}' disabled>返回</button>
+        <button class="ghost" data-agent='{"a":"swipe","x1":0.5,"y1":0.8,"x2":0.5,"y2":0.2,"duration":300}' disabled>上滑</button>
+      </div>
+      <div class="tip">AI Agent 模式：画面上的手工操作会带 <code>mode:"agent"</code>；外部 Agent 也可直接向 MQTT <code>dbt/ctl/&lt;roomKey&gt;</code> 发 <code>{"s":"ctl","mode":"agent","a":"tap","x":0.5,"y":0.5}</code>。</div>
+    </div>
+  </div>
+
   <div class="list" id="list"></div>
 
   <div class="send">
@@ -88,6 +145,15 @@ const $ = id => document.getElementById(id);
 let client = null, ch = '', myId = 'web_' + Math.random().toString(36).slice(2, 8);
 let seen = new Set();
 let pollTimer = null, liveTimer = null;
+
+/* 远控状态 */
+let curMode = 'human';
+let remoteAllowed = false;
+let lastCtlStateAt = 0;
+let frameInfo = '';
+let remoteStateInfo = '等待房主开启远控';
+let ctlSeq = 0;
+let drag = null;
 
 function now(){ return Date.now(); }
 function stamp(t){ const d = new Date(t); return d.toTimeString().slice(0,5); }
@@ -125,6 +191,101 @@ function handle(raw){
   const pref = o.src === 'web' ? '网页_' : (o.src === 'app' ? '软件_' : '');
   addBubble(me ? 'out' : 'in', o.k, o.d, o.t || now(), (me ? '我·' : '') + pref + name);
   $('state').textContent = '已连接 · dbt/msg/' + ch + ' · 收到 ' + seen.size + ' 条';
+}
+
+const clamp01 = v => Math.max(0, Math.min(1, Number(v) || 0));
+const r4 = v => Math.round(clamp01(v) * 10000) / 10000;
+
+function updateRemoteState(){
+  const parts = [];
+  if (frameInfo) parts.push(frameInfo);
+  if (remoteStateInfo) parts.push(remoteStateInfo);
+  $('rstate').textContent = parts.join(' · ') || '等待房主画面/远控';
+}
+
+function updateRemoteUI(){
+  const dis = !remoteAllowed || !client || !client.connected;
+  $('screenBox').classList.toggle('locked', !remoteAllowed);
+  document.querySelectorAll('#remote [data-key], #btnText, #agentSend, #remote [data-agent]').forEach(b => { b.disabled = dis; });
+  if (!remoteAllowed) {
+    $('ack').textContent = '房主未开启远控';
+    $('ack').style.color = '#8b98a8';
+  } else if (/未开启|未就绪|等待|超时/.test($('ack').textContent)) {
+    $('ack').textContent = '远控就绪，可操作';
+    $('ack').style.color = '#8b98a8';
+  }
+  updateRemoteState();
+}
+
+function switchMode(m){
+  curMode = m === 'agent' ? 'agent' : 'human';
+  $('mHuman').classList.toggle('on', curMode === 'human');
+  $('mAgent').classList.toggle('on', curMode === 'agent');
+  $('humanPane').hidden = curMode !== 'human';
+  $('agentPane').hidden = curMode !== 'agent';
+}
+
+function sendCtl(obj, forceMode){
+  if (!client || !client.connected) { $('ack').textContent = '先点「连接」'; return false; }
+  if (!remoteAllowed) { $('ack').textContent = '房主未开启远控'; return false; }
+  const mode = forceMode || curMode;
+  const id = myId + '_' + now() + '_' + (++ctlSeq);
+  const payload = Object.assign({}, obj, { s:'ctl', id, by:nick(), mode, t:now() });
+  client.publish('dbt/ctl/' + ch, JSON.stringify(payload), { qos:1, retain:false });
+  $('ack').textContent = '已发 ' + (mode === 'agent' ? 'Agent' : '真人') + ' · ' + (obj.a || '?');
+  $('ack').style.color = '#8b98a8';
+  return true;
+}
+
+function onFrame(raw){
+  let o;
+  try { o = JSON.parse(raw); } catch(e){ return; }
+  if (o.s !== 'frame' || !o.d) return;
+  const img = $('screen');
+  img.src = o.d;
+  img.style.display = 'block';
+  $('screenTip').style.display = 'none';
+  frameInfo = '画面 ' + (o.w || '?') + '×' + (o.h || '?') + ' · ' + stamp(o.t || now());
+  updateRemoteState();
+}
+
+function onCtlState(raw){
+  let o;
+  try { o = JSON.parse(raw); } catch(e){ return; }
+  if (o.s !== 'ctlstate') return;
+  lastCtlStateAt = now();
+  const on = !!o.on;
+  const acc = o.acc !== false;
+  remoteAllowed = !!(on && acc);
+  if (!on) remoteStateInfo = '房主未开启远控';
+  else if (!acc) remoteStateInfo = '远控未就绪：请房主开启无障碍';
+  else remoteStateInfo = '远控已开启';
+  updateRemoteUI();
+}
+
+function onAck(raw){
+  let o;
+  try { o = JSON.parse(raw); } catch(e){ return; }
+  if (o.s !== 'ack') return;
+  const ok = !!o.ok;
+  const who = o.mode === 'agent' ? 'Agent' : '真人';
+  $('ack').textContent = (ok ? '✓ ' : '✗ ') + who + ' ' + (o.a || '') + (o.why ? ' · ' + o.why : '');
+  $('ack').style.color = ok ? '#3ddc97' : '#ff6b6b';
+}
+
+function resetRemoteUI(){
+  remoteAllowed = false;
+  lastCtlStateAt = 0;
+  frameInfo = '';
+  remoteStateInfo = '等待房主开启远控';
+  const img = $('screen');
+  img.removeAttribute('src');
+  img.style.display = 'none';
+  $('screenTip').style.display = 'block';
+  $('screenTip').textContent = '连接后等待房主点「开始共享」…';
+  $('ack').textContent = '未开启远控';
+  $('ack').style.color = '#8b98a8';
+  updateRemoteUI();
 }
 
 function fnv8(str){
@@ -180,6 +341,7 @@ function connect(){
   ch = roomKey();
   if (!$('ch').value.trim()) { $('state').textContent = '先填房间号'; return; }
   if (client) { try { client.end(true); } catch(e){} }
+  resetRemoteUI();
   $('go').disabled = true;
   $('state').textContent = '连接中…';
   client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
@@ -199,13 +361,22 @@ function connect(){
     $('state').textContent = '已连接 · dbt/msg/' + ch;
     client.subscribe('dbt/msg/' + ch, { qos:1 });
     client.subscribe('dbt/msg/+', { qos:1 });
+    client.subscribe('dbt/scr/' + ch, { qos:0 });
+    client.subscribe('dbt/ctlstate/' + ch, { qos:0 });
+    client.subscribe('dbt/ack/' + ch, { qos:0 });
+    updateRemoteUI();
   });
   client.on('message', (t, m) => {
-    if (t !== 'dbt/msg/' + ch && !t.endsWith('/' + ch)) return;
-    handle(m.toString());
+    const topic = t ? t.toString() : '';
+    const raw = m.toString();
+    if (topic === 'dbt/scr/' + ch) { onFrame(raw); return; }
+    if (topic === 'dbt/ctlstate/' + ch) { onCtlState(raw); return; }
+    if (topic === 'dbt/ack/' + ch) { onAck(raw); return; }
+    if (topic !== 'dbt/msg/' + ch && !topic.endsWith('/' + ch)) return;
+    handle(raw);
   });
   client.on('error', e => { $('state').textContent = '连接失败：' + e.message; $('go').disabled = false; });
-  client.on('close', () => { $('state').textContent = '连接已断开，正在重连…'; });
+  client.on('close', () => { $('state').textContent = '连接已断开，正在重连…'; updateRemoteUI(); });
 }
 
 $('go').onclick = connect;
@@ -279,6 +450,83 @@ $('file').onchange = e => {
   fr.readAsDataURL(f);
   e.target.value = '';
 };
+
+/* ---------- 远控交互 ---------- */
+$('mHuman').onclick = () => switchMode('human');
+$('mAgent').onclick = () => switchMode('agent');
+document.querySelectorAll('#remote [data-key]').forEach(b => {
+  b.onclick = () => sendCtl({ a:'key', key:b.dataset.key });
+});
+$('btnText').onclick = () => {
+  if (!remoteAllowed) { $('ack').textContent = '房主未开启远控'; return; }
+  const text = prompt('要输入到房主设备当前焦点输入框的文字：');
+  if (text !== null) sendCtl({ a:'text', text });
+};
+$('agentSend').onclick = () => {
+  const raw = $('agentJson').value.trim();
+  if (!raw) { $('ack').textContent = '先填一条 JSON 指令'; return; }
+  let o;
+  try { o = JSON.parse(raw); } catch(e) { $('ack').textContent = 'JSON 格式不对'; $('ack').style.color = '#ff6b6b'; return; }
+  if (!o || typeof o !== 'object' || Array.isArray(o) || !o.a) {
+    $('ack').textContent = 'JSON 里至少要有一个 a 动作字段';
+    $('ack').style.color = '#ff6b6b';
+    return;
+  }
+  sendCtl(o, 'agent');
+};
+document.querySelectorAll('#remote [data-agent]').forEach(b => {
+  b.onclick = () => { try { sendCtl(JSON.parse(b.dataset.agent), 'agent'); } catch(e){} };
+});
+
+const screenEl = $('screen');
+screenEl.addEventListener('pointerdown', e => {
+  if (!remoteAllowed) { $('ack').textContent = '房主未开启远控'; return; }
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const r = screenEl.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return;
+  e.preventDefault();
+  drag = {
+    pid: e.pointerId,
+    sx: clamp01((e.clientX - r.left) / r.width),
+    sy: clamp01((e.clientY - r.top) / r.height),
+    t: now()
+  };
+  try { screenEl.setPointerCapture(e.pointerId); } catch(_){}
+});
+screenEl.addEventListener('pointerup', e => {
+  if (!drag || drag.pid !== e.pointerId) return;
+  const d = drag;
+  drag = null;
+  const r = screenEl.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return;
+  const ex = clamp01((e.clientX - r.left) / r.width);
+  const ey = clamp01((e.clientY - r.top) / r.height);
+  const dt = now() - d.t;
+  const dx = (ex - d.sx) * r.width;
+  const dy = (ey - d.sy) * r.height;
+  if (Math.hypot(dx, dy) > Math.max(8, r.width * 0.02)) {
+    sendCtl({ a:'swipe', x1:r4(d.sx), y1:r4(d.sy), x2:r4(ex), y2:r4(ey),
+      duration: Math.max(80, Math.min(1500, dt)) });
+  } else if (dt >= 550) {
+    sendCtl({ a:'long', x:r4(d.sx), y:r4(d.sy), duration: Math.max(600, Math.min(2000, dt)) });
+  } else {
+    sendCtl({ a:'tap', x:r4(d.sx), y:r4(d.sy) });
+  }
+});
+screenEl.addEventListener('pointercancel', () => { drag = null; });
+screenEl.addEventListener('contextmenu', e => e.preventDefault());
+updateRemoteUI();
+
+/* 公共 broker 不保留消息，App 端每 2.4 秒重播一次远控状态；8 秒没心跳自动重新上锁 */
+setInterval(() => {
+  if (remoteAllowed && lastCtlStateAt && now() - lastCtlStateAt > 8000) {
+    remoteAllowed = false;
+    remoteStateInfo = '远控心跳超时';
+    updateRemoteUI();
+    $('ack').textContent = '远控已超时，请房主重新开启';
+    $('ack').style.color = '#e5c07b';
+  }
+}, 1000);
 
 try { localStorage.removeItem('jp_ch'); } catch(e) {}
 const u = new URL(location.href);
