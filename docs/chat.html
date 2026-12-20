@@ -46,6 +46,13 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
 .cmdRow button{background:#123023;border:1px solid #1f6f4a;color:#3ddc97;border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer;white-space:nowrap}
 .cmdBox .tip{margin-top:6px}
 .cmdOut{display:none;margin:8px 0 0;padding:8px 10px;border:1px solid #1c2a36;border-radius:8px;background:#080c11;color:#cfe3ff;font:11px/1.55 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;max-height:200px;overflow:auto}
+.fileBox{margin-top:8px;padding:10px 12px;border:1px dashed #1f6f4a;border-radius:10px;background:#0c1511;cursor:pointer;transition:.15s}
+.fileBox:hover,.fileBox.drag{border-color:#3ddc97;background:#10231a}
+.fileBox.locked{opacity:.55;cursor:not-allowed}
+.fileBox.busy{cursor:wait}
+.ftitle{font-size:12px;font-weight:700;color:#8ff0c6}
+.ftitle span{font-weight:400;color:var(--dim);font-size:11px}
+.fstate{font-size:10.5px;color:var(--dim);margin-top:3px;line-height:1.5;word-break:break-all}
 .pane{margin-top:8px}
 .pane[hidden]{display:none!important}
 .keys{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
@@ -123,6 +130,11 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
       <pre id="cmdOut" class="cmdOut"></pre>
       <div class="tip">直接指令：<code>包名</code> 或 <code>打开 包名</code> 启动 APP；<code>点 x y</code>、<code>长按 x y</code>、<code>滑 x1 y1 x2 y2 [毫秒]</code>、<code>上滑/下滑</code>、<code>返回/主页/多任务/通知</code>、<code>输入 文字</code>、<code>sh 命令</code>（需 Shizuku ADB 授权，如 <code>sh dumpsys window | grep mCurrentFocus</code>）、JSON 指令。坐标支持 0~1 或当前帧像素。密码输入框、锁屏、银行卡/支付密码等高危内容会被拒绝。</div>
     </div>
+    <div class="fileBox" id="fileBox" title="把电脑上的文件拖进来，或点击选择文件">
+      <div class="ftitle">📁 拖文件到手机 <span>（或点击选择本地文件）</span></div>
+      <div class="fstate" id="fileState">支持 APK / 任意文件 ≤ 200MB · 保存到手机 Download/JingpingInbox，再用 sh 安装或处理</div>
+      <input type="file" id="sendFileInput" hidden />
+    </div>
     <div id="humanPane" class="pane">
       <div class="keys">
         <button data-key="back" disabled>返回</button>
@@ -183,6 +195,9 @@ let frameW = 0, frameH = 0;
 let remoteStateInfo = '等待房主开启远控';
 let ctlSeq = 0;
 let drag = null;
+let sendingFile = false;
+let pendingFileId = '';
+let fileSentAt = 0;
 
 function now(){ return Date.now(); }
 function stamp(t){ const d = new Date(t); return d.toTimeString().slice(0,5); }
@@ -235,6 +250,8 @@ function updateRemoteState(){
 function updateRemoteUI(){
   const dis = !remoteAllowed || !client || !client.connected;
   $('screenBox').classList.toggle('locked', !remoteAllowed);
+  const fb = $('fileBox');
+  if (fb) fb.classList.toggle('locked', !remoteAllowed);
   document.querySelectorAll('#remote [data-key], #btnText, #agentSend, #remote [data-agent], #cmdBtn').forEach(b => { b.disabled = dis; });
   if (!remoteAllowed) {
     $('ack').textContent = '房主未开启远控';
@@ -306,6 +323,22 @@ function onAck(raw){
   try { o = JSON.parse(raw); } catch(e){ return; }
   if (o.s !== 'ack') return;
   const ok = !!o.ok;
+  if (o.a === 'file') {
+    if (pendingFileId && o.id && o.id !== pendingFileId) return;
+    sendingFile = false;
+    pendingFileId = '';
+    const fs = $('fileState');
+    if (fs) {
+      fs.textContent = ok ? ('✓ 已保存到手机：' + (o.out || '')) : ('✗ 文件传输失败：' + (o.why || '未知错误'));
+      fs.style.color = ok ? '#3ddc97' : '#ff6b6b';
+    }
+    const fb = $('fileBox');
+    if (fb) fb.classList.remove('busy');
+    const who = o.mode === 'agent' ? 'Agent' : '真人';
+    $('ack').textContent = (ok ? '✓ ' : '✗ ') + who + ' file' + (o.why ? ' · ' + o.why : '');
+    $('ack').style.color = ok ? '#3ddc97' : '#ff6b6b';
+    return;
+  }
   const who = o.mode === 'agent' ? 'Agent' : '真人';
   let line = (ok ? '✓ ' : '✗ ') + who + ' ' + (o.a || '');
   if (typeof o.code === 'number') line += ' · exit ' + o.code;
@@ -668,6 +701,116 @@ const cmdBtnEl = $('cmdBtn');
 if (cmdBtnEl) cmdBtnEl.onclick = () => { runDirectCommand($('cmdInput').value); };
 const cmdInputEl = $('cmdInput');
 if (cmdInputEl) cmdInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runDirectCommand(cmdInputEl.value); } });
+
+/* ---------- 电脑本机文件 → 手机（分块过 MQTT，保存到 Download/JingpingInbox） ---------- */
+function setFileState(msg, color){
+  const fs = $('fileState');
+  if (!fs) return;
+  fs.textContent = msg;
+  fs.style.color = color || '#8b98a8';
+}
+function publishFileChunk(topic, payload){
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    try {
+      if (!client || !client.connected) { finish(); return; }
+      client.publish(topic, payload, { qos: 1, retain: false }, finish);
+    } catch (e) { finish(); }
+    setTimeout(finish, 500);
+  });
+}
+async function sendFileToPhone(file){
+  if (!file) return;
+  if (!remoteAllowed) { setFileState('房主未开启远控，不能传文件', '#ff6b6b'); return; }
+  if (sendingFile) { setFileState('正在传上一个文件，请稍等…', '#e5c07b'); return; }
+  if (!client || !client.connected) { setFileState('网页端 MQTT 未连接，先点「连接」', '#ff6b6b'); return; }
+  if (file.size <= 0) { setFileState('文件是空的', '#ff6b6b'); return; }
+  if (file.size > 200 * 1024 * 1024) { setFileState('文件超过 200MB 上限', '#ff6b6b'); return; }
+  sendingFile = true;
+  const fb = $('fileBox');
+  if (fb) fb.classList.add('busy');
+  setFileState('读取文件：' + file.name + '（' + (file.size / 1048576).toFixed(1) + ' MB）…');
+  try {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const CHUNK = 48 * 1024;
+    const chunks = Math.ceil(bytes.length / CHUNK);
+    if (chunks > 20000) throw new Error('分块过多');
+    const fid = myId + '_f_' + now() + '_' + Math.random().toString(36).slice(2, 6);
+    pendingFileId = fid;
+    fileSentAt = now();
+    const topic = 'dbt/ctl/' + ch;
+    let nextSeq = 0, sent = 0;
+    const worker = async () => {
+      while (true) {
+        if (!client || !client.connected) throw new Error('网页端 MQTT 连接断开');
+        const seq = nextSeq++;
+        if (seq >= chunks) return;
+        const part = bytes.subarray(seq * CHUNK, Math.min(bytes.length, (seq + 1) * CHUNK));
+        let bin = '';
+        for (let i = 0; i < part.length; i += 0x8000) {
+          bin += String.fromCharCode.apply(null, part.subarray(i, Math.min(part.length, i + 0x8000)));
+        }
+        const payload = JSON.stringify({
+          s: 'file', id: fid, name: file.name, size: bytes.length,
+          chunks: chunks, cs: CHUNK, seq: seq, b64: btoa(bin)
+        });
+        await publishFileChunk(topic, payload);
+        sent++;
+        if (sent % 4 === 0 || sent === chunks) {
+          setFileState('传给手机中 ' + Math.round(sent / chunks * 100) + '% · '
+            + sent + '/' + chunks + ' 块 · ' + (sent * CHUNK / 1048576).toFixed(1) + ' MB');
+        }
+      }
+    };
+    const workers = [];
+    for (let w = 0; w < 4; w++) workers.push(worker());
+    await Promise.all(workers);
+    setFileState('已发完 ' + chunks + ' 块，等待手机写入 Download/JingpingInbox…', '#e5c07b');
+    const waitFid = fid;
+    setTimeout(() => {
+      if (sendingFile && pendingFileId === waitFid) {
+        sendingFile = false;
+        pendingFileId = '';
+        if (fb) fb.classList.remove('busy');
+        setFileState('已发送，但还没收到回执：去 sh 里 ls /sdcard/Download/JingpingInbox/ 看看', '#e5c07b');
+      }
+    }, 15000);
+  } catch (e) {
+    sendingFile = false;
+    pendingFileId = '';
+    if (fb) fb.classList.remove('busy');
+    setFileState('传输失败：' + (e && e.message ? e.message : e), '#ff6b6b');
+  }
+}
+
+const fileBoxEl = $('fileBox');
+const sendFileInputEl = $('sendFileInput');
+if (fileBoxEl && sendFileInputEl) {
+  fileBoxEl.onclick = () => { if (!sendingFile) sendFileInputEl.click(); };
+  sendFileInputEl.onchange = e => {
+    const f = e.target.files && e.target.files[0];
+    if (f) sendFileToPhone(f);
+    e.target.value = '';
+  };
+}
+['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => {
+  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+  e.preventDefault();
+  if (fileBoxEl) fileBoxEl.classList.add('drag');
+}));
+['dragleave', 'dragend'].forEach(ev => document.addEventListener(ev, e => {
+  if (e.target === document || !e.relatedTarget) {
+    if (fileBoxEl) fileBoxEl.classList.remove('drag');
+  }
+}));
+document.addEventListener('drop', e => {
+  if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  if (fileBoxEl) fileBoxEl.classList.remove('drag');
+  sendFileToPhone(e.dataTransfer.files[0]);
+});
 
 const hdBtnEl = $('hdBtn');
 if (hdBtnEl) hdBtnEl.onclick = () => {

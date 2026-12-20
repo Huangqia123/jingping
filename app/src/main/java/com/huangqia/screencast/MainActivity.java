@@ -97,6 +97,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView btnAdb;
     private volatile boolean remoteCtrlOn = false;
     private final ExecutorService shellExec = Executors.newSingleThreadExecutor();
+    private final ExecutorService fileExec = Executors.newSingleThreadExecutor();
     private static final int REQ_SHIZUKU = 2001;
     private static final Pattern SHELL_SENSITIVE_RE = Pattern.compile(
             "(?i)(支付密码|锁屏密码|银行卡|信用卡|卡号|CVV|安全码|验证码|支付口令|开屏密码|解锁密码)");
@@ -1088,6 +1089,62 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable ignored) {}
     }
 
+    private void publishFileAck(final String id, final boolean ok, final String why, final String path) {
+        final String ackTopic = ctlAckTopic();
+        try {
+            JSONObject j = new JSONObject();
+            j.put("s", "ack");
+            j.put("id", id == null ? "" : id);
+            j.put("a", "file");
+            j.put("ok", ok);
+            j.put("mode", "agent");
+            if (ok && path != null && !path.isEmpty()) j.put("out", path);
+            if (!ok && why != null && !why.isEmpty()) j.put("why", why);
+            j.put("t", System.currentTimeMillis());
+            final MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
+            m.setQos(1);
+            m.setRetained(false);
+            mqttExec.execute(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (mqtt != null && mqtt.isConnected()) mqtt.publish(ackTopic, m);
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    /** 网页端拖进来的文件分块：远控开启且未锁屏时接收，写完回执真实路径。 */
+    private void onFileMessage(final JSONObject o) {
+        if (!remoteCtrlOn) return;
+        final String fid = o.optString("id", "");
+        if (isLockedNow()) {
+            if (o.optInt("seq", -1) == 0) publishFileAck(fid, false, "设备已锁屏，无法接收文件", null);
+            return;
+        }
+        fileExec.execute(new Runnable() {
+            @Override public void run() {
+                final FileReceiver.Result r = FileReceiver.accept(MainActivity.this, o);
+                if (r == null || !r.done) return;
+                if (r.ok) {
+                    ctrlRxCount++;
+                    final String saved = r.path == null ? "" : r.path;
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (rxLine != null) {
+                                rxLine.setText("收到 " + rxCount + " 条 · 远控 " + ctrlRxCount
+                                        + " 次 · AI Agent · 文件");
+                            }
+                        }
+                    });
+                    publishFileAck(r.id, true, null, saved);
+                } else {
+                    publishFileAck(r.id, false, r.why, null);
+                }
+            }
+        });
+    }
+
     private String validateShellCommand(String cmd) {
         if (cmd == null || cmd.trim().isEmpty()) return "shell 命令不能为空";
         String c = cmd.trim();
@@ -1102,6 +1159,10 @@ public class MainActivity extends AppCompatActivity {
     private void onControlMessage(String raw) {
         JSONObject o;
         try { o = new JSONObject(raw); } catch (Throwable e) { return; }
+        if ("file".equals(o.optString("s"))) {
+            onFileMessage(o);
+            return;
+        }
         if (!"ctl".equals(o.optString("s"))) return;
         String mode = "agent".equals(o.optString("mode")) ? "agent" : "human";
         String a = o.optString("a", "");
@@ -2084,6 +2145,7 @@ public class MainActivity extends AppCompatActivity {
             rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermListener);
         } catch (Throwable ignored) {}
         try { shellExec.shutdownNow(); } catch (Throwable ignored) {}
+        try { fileExec.shutdownNow(); } catch (Throwable ignored) {}
         if (remoteCtrlOn) {
             remoteCtrlOn = false;
             publishCtlState(false);
