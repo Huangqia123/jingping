@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -21,6 +22,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Log;
 import android.view.WindowManager;
@@ -34,6 +36,7 @@ import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -55,6 +58,8 @@ public class CastService extends Service {
     private static final String BROKER = "tcp://broker.emqx.io:1883";
     private static final String NOTIFY_CHANNEL = "cast";
     private static final int OUT_W = 1080;
+    private static final int JPEG_QUALITY = 70;
+    private static final long FRAME_INTERVAL_MS = 500L;
 
     private MediaProjection projection;
     private final MediaProjection.Callback projectionCallback = new MediaProjection.Callback() {
@@ -69,15 +74,75 @@ public class CastService extends Service {
     };
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
-    private HandlerThread worker;
-    private Handler workerHandler;
-    private MqttClient mqtt;
+    private HandlerThread captureThread;
+    private Handler captureHandler;
+    private HandlerThread netThread;
+    private Handler netHandler;
     private PowerManager.WakeLock wakeLock;
 
+    private volatile MqttClient mqtt;
     private String topic = "dbt/scr/0813";
-    private long lastPublish = 0;
     private int outW, outH;
     private Bitmap target;
+    private Bitmap padded;
+    private boolean frameDirty = true;
+    private String cachedDataUrl = null;
+
+    private final Object payloadLock = new Object();
+    private String latestPayload = null;
+
+    /** 固定 500ms 一拍：有新图就编码最新画面，没新图就重发上一帧，保证不断流。 */
+    private final Runnable frameTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!ALIVE) return;
+            long start = SystemClock.uptimeMillis();
+            try {
+                captureAndPublishOnce();
+            } catch (Throwable e) {
+                LAST_ERR = "帧: " + e.getClass().getSimpleName() + " " + e.getMessage();
+                Log.w(TAG, "frame tick error", e);
+            }
+            long elapsed = SystemClock.uptimeMillis() - start;
+            Handler h = captureHandler;
+            if (ALIVE && h != null) {
+                h.postDelayed(this, Math.max(0L, FRAME_INTERVAL_MS - elapsed));
+            }
+        }
+    };
+
+    /** 网络线程单飞：始终只发最新一帧，慢网时自动丢旧帧，不堵抓屏线程。 */
+    private final Runnable publishTask = new Runnable() {
+        @Override
+        public void run() {
+            String payload;
+            synchronized (payloadLock) {
+                payload = latestPayload;
+            }
+            if (payload == null) return;
+            try {
+                if (mqtt == null || !mqtt.isConnected()) {
+                    connectMqttNow();
+                }
+                MqttClient c = mqtt;
+                if (c == null || !c.isConnected()) {
+                    LAST_ERR = "MQTT 未连接";
+                    return;
+                }
+                MqttMessage msg = new MqttMessage(payload.getBytes(StandardCharsets.UTF_8));
+                msg.setQos(0);
+                msg.setRetained(false);
+                c.publish(topic, msg);
+                int n = SENT.incrementAndGet();
+                LAST_TS.set(System.currentTimeMillis());
+                if (n == 1) LAST_ERR = "首帧已发出";
+            } catch (Throwable e) {
+                LAST_ERR = "发布: " + e.getClass().getSimpleName() + " " + e.getMessage();
+                Log.w(TAG, "publish failed", e);
+                closeMqttQuietly();
+            }
+        }
+    };
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -99,7 +164,10 @@ public class CastService extends Service {
 
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (wakeLock == null) {
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "screencast:cast");
+            // 屏幕共享期间保持屏幕点亮，避免息屏后拿不到帧（也方便远控 / Agent 连续操作）
+            wakeLock = pm.newWakeLock(
+                    PowerManager.SCREEN_DIM_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "screencast:cast");
             wakeLock.setReferenceCounted(false);
             wakeLock.acquire();
         }
@@ -129,12 +197,20 @@ public class CastService extends Service {
         outH = (int) Math.round(screenH * (outW / (double) screenW));
         if (outH % 2 != 0) outH++;
         target = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+        padded = null;
+        cachedDataUrl = null;
+        frameDirty = true;
+        synchronized (payloadLock) { latestPayload = null; }
 
-        worker = new HandlerThread("cast-worker");
-        worker.start();
-        workerHandler = new Handler(worker.getLooper());
+        captureThread = new HandlerThread("cast-capture");
+        captureThread.start();
+        captureHandler = new Handler(captureThread.getLooper());
 
-        projection.registerCallback(projectionCallback, workerHandler);
+        netThread = new HandlerThread("cast-net");
+        netThread.start();
+        netHandler = new Handler(netThread.getLooper());
+
+        projection.registerCallback(projectionCallback, captureHandler);
 
         ALIVE = true;
         SENT.set(0);
@@ -172,43 +248,64 @@ public class CastService extends Service {
     }
 
     private void connectMqtt() {
-        workerHandler.post(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    if (mqtt != null && mqtt.isConnected()) return;
-                    String cid = "and_" + UUID.randomUUID().toString().substring(0, 8);
-                    mqtt = new MqttClient(BROKER, cid, new MemoryPersistence());
-                    MqttConnectOptions opt = new MqttConnectOptions();
-                    opt.setAutomaticReconnect(true);
-                    opt.setCleanSession(true);
-                    opt.setConnectionTimeout(10);
-                    opt.setKeepAliveInterval(20);
-                    mqtt.connect(opt);
-                    LAST_ERR = "已连接中继";
-                    Log.i(TAG, "mqtt connected, topic=" + topic);
-                } catch (Exception e) {
-                    LAST_ERR = "MQTT: " + e.getClass().getSimpleName() + " " + e.getMessage();
-                    Log.e(TAG, "mqtt connect failed", e);
-                }
-            }
+        Handler h = netHandler;
+        if (h == null) return;
+        h.post(new Runnable() {
+            @Override public void run() { connectMqttNow(); }
         });
     }
 
+    private void connectMqttNow() {
+        if (mqtt != null && mqtt.isConnected()) return;
+        closeMqttQuietly();
+        MqttClient c = null;
+        try {
+            String cid = "and_" + UUID.randomUUID().toString().substring(0, 8);
+            c = new MqttClient(BROKER, cid, new MemoryPersistence());
+            MqttConnectOptions opt = new MqttConnectOptions();
+            opt.setAutomaticReconnect(true);
+            opt.setCleanSession(true);
+            opt.setConnectionTimeout(4);
+            opt.setKeepAliveInterval(15);
+            c.connect(opt);
+            mqtt = c;
+            LAST_ERR = "已连接中继";
+            Log.i(TAG, "mqtt connected, topic=" + topic);
+        } catch (Exception e) {
+            LAST_ERR = "MQTT: " + e.getClass().getSimpleName() + " " + e.getMessage();
+            Log.e(TAG, "mqtt connect failed", e);
+            if (c != null) {
+                try { c.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private void closeMqttQuietly() {
+        MqttClient old = mqtt;
+        mqtt = null;
+        if (old == null) return;
+        // 强制快速断开，避免网络差时 disconnect() 卡住网络线程
+        try { old.disconnectForcibly(0, 100, false); } catch (Throwable ignored) {}
+        try { old.close(); } catch (Throwable ignored) {}
+    }
+
     private void startWatchdog() {
-        workerHandler.post(new Runnable() {
+        Handler h = netHandler;
+        if (h == null) return;
+        h.post(new Runnable() {
             @Override
             public void run() {
                 if (!ALIVE) return;
                 long now = System.currentTimeMillis();
                 long last = LAST_TS.get();
-                if (last > 0 && now - last > 4000) {
-                    LAST_ERR = "超过 4 秒没有出帧";
+                if (last > 0 && now - last > 2000) {
+                    LAST_ERR = "超过 2 秒没有发帧";
                 }
                 if (mqtt == null || !mqtt.isConnected()) {
-                    connectMqtt();
+                    connectMqttNow();
                 }
-                workerHandler.postDelayed(this, 3000);
+                Handler hh = netHandler;
+                if (hh != null && ALIVE) hh.postDelayed(this, 1000);
             }
         });
     }
@@ -218,74 +315,90 @@ public class CastService extends Service {
         virtualDisplay = projection.createVirtualDisplay(
                 "cast-vd", screenW, screenH, getResources().getDisplayMetrics().densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader.getSurface(), null, workerHandler);
+                imageReader.getSurface(), null, captureHandler);
 
+        // 不在回调里做重活；固定 500ms 的 frameTick 会 acquireLatestImage 取最新一帧
         imageReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
-            @Override
-            public void onImageAvailable(ImageReader reader) {
-                Image image = null;
-                try {
-                    image = reader.acquireLatestImage();
-                    if (image == null) return;
-                    long now = System.currentTimeMillis();
-                    if (now - lastPublish < 400) return;
-                    lastPublish = now;
-                    publishFrame(image);
-                } catch (Throwable e) {
-                    LAST_ERR = "取帧: " + e.getClass().getSimpleName() + " " + e.getMessage();
-                    Log.w(TAG, "frame error", e);
-                } finally {
-                    if (image != null) image.close();
-                }
-            }
-        }, workerHandler);
+            @Override public void onImageAvailable(ImageReader reader) {}
+        }, captureHandler);
+
+        captureHandler.post(frameTick);
     }
 
-    private void publishFrame(Image image) {
-        if (mqtt == null || !mqtt.isConnected()) {
-            LAST_ERR = "MQTT 未连接";
-            return;
-        }
-
-        Image.Plane plane = image.getPlanes()[0];
-        ByteBuffer buffer = plane.getBuffer();
-        int pixelStride = plane.getPixelStride();
-        int rowStride = plane.getRowStride();
-        int imgW = image.getWidth();
-        int imgH = image.getHeight();
-        int rowPadding = rowStride - pixelStride * imgW;
-
-        Bitmap padded = Bitmap.createBitmap(imgW + rowPadding / pixelStride, imgH, Bitmap.Config.ARGB_8888);
-        padded.copyPixelsFromBuffer(buffer);
-
-        Canvas canvas = new Canvas(target);
-        canvas.drawBitmap(padded, null, new android.graphics.Rect(0, 0, outW, outH), null);
-        padded.recycle();
-
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        target.compress(Bitmap.CompressFormat.JPEG, 78, out);
-
-        String b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
-        String payload = "{\"s\":\"frame\",\"k\":\"scr\",\"t\":" + System.currentTimeMillis()
-                + ",\"w\":" + outW + ",\"h\":" + outH
-                + ",\"d\":\"data:image/jpeg;base64," + b64 + "\"}";
+    private void captureAndPublishOnce() {
+        if (!ALIVE) return;
+        Image image = null;
         try {
-            MqttMessage msg = new MqttMessage(payload.getBytes("UTF-8"));
-            msg.setQos(0);
-            msg.setRetained(true);
-            mqtt.publish(topic, msg);
-            int n = SENT.incrementAndGet();
-            LAST_TS.set(System.currentTimeMillis());
-            if (n == 1) LAST_ERR = "首帧已发出";
-        } catch (Throwable e) {
-            LAST_ERR = "发布: " + e.getClass().getSimpleName() + " " + e.getMessage();
-            Log.w(TAG, "publish failed", e);
+            if (imageReader != null) image = imageReader.acquireLatestImage();
+        } catch (Throwable ignored) {}
+        if (image != null) {
+            try {
+                Image.Plane plane = image.getPlanes()[0];
+                ByteBuffer buffer = plane.getBuffer();
+                int pixelStride = plane.getPixelStride();
+                int rowStride = plane.getRowStride();
+                int imgW = image.getWidth();
+                int imgH = image.getHeight();
+                int rowPadding = Math.max(0, rowStride - pixelStride * imgW);
+                int paddedW = imgW + rowPadding / pixelStride;
+                if (padded == null || padded.getWidth() != paddedW || padded.getHeight() != imgH) {
+                    if (padded != null) padded.recycle();
+                    padded = Bitmap.createBitmap(paddedW, imgH, Bitmap.Config.ARGB_8888);
+                }
+                buffer.rewind();
+                padded.copyPixelsFromBuffer(buffer);
+                Canvas canvas = new Canvas(target);
+                canvas.drawBitmap(padded, null, new Rect(0, 0, outW, outH), null);
+                frameDirty = true;
+            } catch (Throwable e) {
+                LAST_ERR = "取帧: " + e.getClass().getSimpleName() + " " + e.getMessage();
+                Log.w(TAG, "capture error", e);
+            } finally {
+                try { image.close(); } catch (Throwable ignored) {}
+            }
         }
+
+        if ((frameDirty || cachedDataUrl == null) && target != null) {
+            try {
+                ByteArrayOutputStream out = new ByteArrayOutputStream(160000);
+                target.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out);
+                String b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                cachedDataUrl = "data:image/jpeg;base64," + b64;
+                frameDirty = false;
+            } catch (Throwable e) {
+                LAST_ERR = "编码: " + e.getClass().getSimpleName() + " " + e.getMessage();
+                Log.w(TAG, "encode error", e);
+            }
+        }
+
+        if (cachedDataUrl != null) {
+            long now = System.currentTimeMillis();
+            String payload = "{\"s\":\"frame\",\"k\":\"scr\",\"t\":" + now
+                    + ",\"w\":" + outW + ",\"h\":" + outH
+                    + ",\"d\":\"" + cachedDataUrl + "\"}";
+            enqueuePublish(payload);
+        }
+    }
+
+    private void enqueuePublish(String payload) {
+        synchronized (payloadLock) {
+            latestPayload = payload;
+        }
+        Handler h = netHandler;
+        if (h == null) return;
+        h.removeCallbacks(publishTask);
+        h.post(publishTask);
     }
 
     private void shutdown() {
         ALIVE = false;
         try {
+            Handler ch = captureHandler;
+            if (ch != null) ch.removeCallbacksAndMessages(null);
+            captureHandler = null;
+            Handler nh = netHandler;
+            if (nh != null) nh.removeCallbacksAndMessages(null);
+            netHandler = null;
             if (imageReader != null) {
                 imageReader.setOnImageAvailableListener(null, null);
                 imageReader.close();
@@ -300,14 +413,18 @@ public class CastService extends Service {
                 projection.stop();
                 projection = null;
             }
-            if (mqtt != null) {
-                try { if (mqtt.isConnected()) mqtt.disconnect(); } catch (Exception ignored) {}
-                mqtt = null;
+            closeMqttQuietly();
+            if (captureThread != null) {
+                captureThread.quitSafely();
+                captureThread = null;
             }
-            if (worker != null) {
-                worker.quitSafely();
-                worker = null;
+            if (netThread != null) {
+                netThread.quitSafely();
+                netThread = null;
             }
+            // 不在这里 recycle：captureHandler 可能还有一拍正在用，交给 GC 更安全
+            padded = null;
+            target = null;
             if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.release();
                 wakeLock = null;
