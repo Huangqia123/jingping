@@ -61,6 +61,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -91,7 +94,12 @@ public class MainActivity extends AppCompatActivity {
     private TextView rxLine;
     private int rxCount = 0;
     private TextView btnCtrl;
+    private TextView btnAdb;
     private volatile boolean remoteCtrlOn = false;
+    private final ExecutorService shellExec = Executors.newSingleThreadExecutor();
+    private static final int REQ_SHIZUKU = 2001;
+    private static final Pattern SHELL_SENSITIVE_RE = Pattern.compile(
+            "(?i)(支付密码|锁屏密码|银行卡|信用卡|卡号|CVV|安全码|验证码|支付口令|开屏密码|解锁密码)");
     private int ctrlRxCount = 0;
     private final Set<String> ctrlIds = Collections.synchronizedSet(new LinkedHashSet<String>());
     private volatile long lastCtrlNotify = 0L;
@@ -116,6 +124,37 @@ public class MainActivity extends AppCompatActivity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.CHINA);
+
+    /** Shizuku 授权结果 / binder 状态回调（可能在 binder 线程，切回主线程刷 UI） */
+    private final rikka.shizuku.Shizuku.OnRequestPermissionResultListener shizukuPermListener =
+            new rikka.shizuku.Shizuku.OnRequestPermissionResultListener() {
+                @Override public void onRequestPermissionResult(int requestCode, int grantResult) {
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            refreshAdbButton();
+                            if (requestCode == REQ_SHIZUKU) {
+                                boolean ok = grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                                Toast.makeText(MainActivity.this,
+                                        ok ? "Shizuku 已授权，网页端可用 sh 执行安卓 Shell" : "Shizuku 授权被拒绝",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                            if (remoteCtrlOn) publishCtlState(true);
+                        }
+                    });
+                }
+            };
+    private final rikka.shizuku.Shizuku.OnBinderReceivedListener shizukuBinderReceived =
+            new rikka.shizuku.Shizuku.OnBinderReceivedListener() {
+                @Override public void onBinderReceived() {
+                    ui.post(new Runnable() { @Override public void run() { refreshAdbButton(); } });
+                }
+            };
+    private final rikka.shizuku.Shizuku.OnBinderDeadListener shizukuBinderDead =
+            new rikka.shizuku.Shizuku.OnBinderDeadListener() {
+                @Override public void onBinderDead() {
+                    ui.post(new Runnable() { @Override public void run() { refreshAdbButton(); } });
+                }
+            };
 
     private int tickCount = 0;
 
@@ -218,6 +257,16 @@ public class MainActivity extends AppCompatActivity {
         btnCtrl.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggleRemoteControl(); }
         });
+        btnAdb = findViewById(R.id.btn_shizuku);
+        btnAdb.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { onAdbClick(); }
+        });
+        try {
+            rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceived);
+            rikka.shizuku.Shizuku.addBinderDeadListener(shizukuBinderDead);
+            rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermListener);
+        } catch (Throwable ignored) {}
+        refreshAdbButton();
 
         channelInput.addTextChangedListener(new android.text.TextWatcher() {
             private android.os.Handler h = new android.os.Handler(ui.getLooper());
@@ -835,6 +884,84 @@ public class MainActivity extends AppCompatActivity {
         btnCtrl.setTextColor(remoteCtrlOn ? Color.parseColor("#ff5252") : Color.parseColor("#8b98a8"));
     }
 
+    private void refreshAdbButton() {
+        if (btnAdb == null) return;
+        boolean alive = ShizukuShell.isBinderAlive();
+        boolean ok = ShizukuShell.isAuthorized();
+        if (ok) {
+            btnAdb.setText("ADB ✓");
+            btnAdb.setTextColor(Color.parseColor("#3ddc97"));
+        } else if (alive) {
+            btnAdb.setText("ADB 授权");
+            btnAdb.setTextColor(Color.parseColor("#e5c07b"));
+        } else {
+            btnAdb.setText("ADB 未启动");
+            btnAdb.setTextColor(Color.parseColor("#8b98a8"));
+        }
+    }
+
+    private void onAdbClick() {
+        if (!ShizukuShell.isBinderAlive()) {
+            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Shizuku 未运行")
+                    .setMessage("镜屏 2.12 通过 Shizuku 借一条 ADB shell 通道（UID 2000），用来执行安卓 shell 命令。\n\n"
+                            + "1. 安装并打开 Shizuku\n"
+                            + "2. 用无线调试或 ADB 启动 Shizuku\n"
+                            + "3. 回到镜屏点「ADB 未启动」授权\n\n"
+                            + "授权后网页端 / AI Agent 可发 sh 命令执行安卓 shell。")
+                    .setPositiveButton("打开 Shizuku", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            try {
+                                Intent it = getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+                                if (it == null) {
+                                    Toast.makeText(MainActivity.this, "没装 Shizuku，先安装 Shizuku 再回来", Toast.LENGTH_LONG).show();
+                                } else {
+                                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    startActivity(it);
+                                }
+                            } catch (Throwable t) {
+                                Toast.makeText(MainActivity.this, "打不开 Shizuku，请手动打开", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        if (!ShizukuShell.isAuthorized()) {
+            ShizukuShell.requestPermission(REQ_SHIZUKU);
+            Toast.makeText(this, "请在 Shizuku 弹窗里允许「镜屏」", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "正在测试 Shizuku shell…", Toast.LENGTH_SHORT).show();
+        shellExec.execute(new Runnable() {
+            @Override public void run() {
+                final ShizukuShell.Result r = ShizukuShell.run("id; echo SHIZUKU_OK", 6000);
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        refreshAdbButton();
+                        new AlertDialog.Builder(MainActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                .setTitle(r.ok ? "Shizuku Shell 已就绪" : "Shizuku Shell 不可用")
+                                .setMessage((r.out.isEmpty() ? "(无输出)" : r.out)
+                                        + (r.why.isEmpty() ? "" : "\n\n" + r.why))
+                                .setPositiveButton("知道了", null)
+                                .show();
+                    }
+                });
+            }
+        });
+    }
+
+    private boolean isLockedNow() {
+        try {
+            android.app.KeyguardManager km =
+                    (android.app.KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void toggleRemoteControl() {
         if (remoteCtrlOn) {
             setRemoteControl(false, true);
@@ -859,7 +986,9 @@ public class MainActivity extends AppCompatActivity {
         }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("开启远程操控？")
-                .setMessage("房间 " + roomKey() + " 里的对方（真人或 AI Agent）可以：点击、滑动、返回/主页、输入文字。\n\n你可以随时再点一次「远控中」立即关闭；换房间或改口令也会自动关闭。")
+                .setMessage("房间 " + roomKey() + " 里的对方（真人或 AI Agent）可以：点击、滑动、返回/主页、输入文字。"
+                        + (ShizukuShell.isAuthorized() ? "\n\nShizuku ADB 已授权：对方还可以执行 sh 安卓 Shell 命令。" : "")
+                        + "\n\n你可以随时再点一次「远控中」立即关闭；换房间或改口令也会自动关闭。")
                 .setPositiveButton("开启", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         if (!isAccessibilityEnabled()) {
@@ -912,6 +1041,7 @@ public class MainActivity extends AppCompatActivity {
                     j.put("s", "ctlstate");
                     j.put("on", on);
                     j.put("acc", RemoteControlService.isReady());
+                    j.put("sh", ShizukuShell.isAuthorized());
                     j.put("room", rk);
                     j.put("t", System.currentTimeMillis());
                     MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
@@ -925,6 +1055,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void publishCtlAck(final String id, final String a, final boolean ok,
                                final String why, final String mode) {
+        publishCtlAckFull(id, a, ok, why, mode, null, null);
+    }
+
+    private void publishCtlAckFull(final String id, final String a, final boolean ok,
+                                   final String why, final String mode,
+                                   final String out, final Integer exitCode) {
         final String ackTopic = ctlAckTopic();
         try {
             JSONObject j = new JSONObject();
@@ -934,6 +1070,10 @@ public class MainActivity extends AppCompatActivity {
             j.put("ok", ok);
             j.put("mode", mode == null ? "human" : mode);
             if (!ok && why != null && !why.isEmpty()) j.put("why", why);
+            if (out != null || exitCode != null) {
+                j.put("out", out == null ? "" : out);
+                j.put("code", exitCode == null ? -1 : exitCode.intValue());
+            }
             j.put("t", System.currentTimeMillis());
             final MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
             m.setQos(0);
@@ -946,6 +1086,16 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
         } catch (Throwable ignored) {}
+    }
+
+    private String validateShellCommand(String cmd) {
+        if (cmd == null || cmd.trim().isEmpty()) return "shell 命令不能为空";
+        String c = cmd.trim();
+        if (c.length() > 2000) return "命令太长（上限 2000 字符）";
+        if (SHELL_SENSITIVE_RE.matcher(c).find()) {
+            return "高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感 shell 命令";
+        }
+        return null;
     }
 
     /** MQTT 回调线程收到控制指令：校验开关、去重、交给 RemoteControlService。 */
@@ -967,12 +1117,48 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (!remoteCtrlOn) return;
-        String err = null;
         if (!RemoteControlService.isReady()) {
-            err = "无障碍服务未开启";
-        } else {
-            err = RemoteControlService.execute(o);
+            publishCtlAck(id, a, false, "无障碍服务未开启", mode);
+            return;
         }
+        if ("sh".equals(a) || "shell".equals(a) || "exec".equals(a)) {
+            String cmd = o.optString("cmd", o.optString("command", "")).trim();
+            final String guard = validateShellCommand(cmd);
+            if (guard != null) {
+                publishCtlAck(id, a, false, guard, mode);
+                return;
+            }
+            if (isLockedNow()) {
+                publishCtlAck(id, a, false, "设备已锁屏，无法执行 shell", mode);
+                return;
+            }
+            final String fcmd = cmd;
+            final long timeout = Math.max(1000L, Math.min(15000L, o.optLong("timeout", 12000L)));
+            final String fmode = mode;
+            final String fid = id;
+            final String fa = a;
+            shellExec.execute(new Runnable() {
+                @Override public void run() {
+                    final ShizukuShell.Result r = ShizukuShell.run(fcmd, timeout);
+                    if (r.ok) {
+                        ctrlRxCount++;
+                        ui.post(new Runnable() {
+                            @Override public void run() {
+                                if (rxLine != null) {
+                                    rxLine.setText("收到 " + rxCount + " 条 · 远控 " + ctrlRxCount
+                                            + " 次 · " + ("agent".equals(fmode) ? "AI Agent" : "真人")
+                                            + " · shell");
+                                }
+                            }
+                        });
+                    }
+                    String why = r.ok ? null : (r.why.isEmpty() ? "shell 执行失败" : r.why);
+                    publishCtlAckFull(fid, fa, r.ok, why, fmode, r.out, r.exitCode);
+                }
+            });
+            return;
+        }
+        String err = RemoteControlService.execute(o);
         final boolean ok = err == null;
         if (ok) {
             ctrlRxCount++;
@@ -1892,6 +2078,12 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         ui.removeCallbacks(tick);
+        try {
+            rikka.shizuku.Shizuku.removeBinderReceivedListener(shizukuBinderReceived);
+            rikka.shizuku.Shizuku.removeBinderDeadListener(shizukuBinderDead);
+            rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermListener);
+        } catch (Throwable ignored) {}
+        try { shellExec.shutdownNow(); } catch (Throwable ignored) {}
         if (remoteCtrlOn) {
             remoteCtrlOn = false;
             publishCtlState(false);

@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>镜屏 MirrorCast · 官网</title>
+<title>镜屏 MirrorCast · 一个 APK + 一个网页端，让 AI 走进你的手机</title>
+<meta name="description" content="镜屏 MirrorCast：安卓装一个 APK，打开网页端，真人和 AI Agent 都能实时看到手机画面并远程操作，支持 Shizuku ADB Shell。不需要云手机、云电脑、公网 IP 或服务器。">
 <link rel="icon" href="./assets/icon.png">
 <style>
   :root{
@@ -41,6 +42,8 @@
   .btn.primary:hover{background:#2b8bff}
   .btn.alt{border-color:var(--line);background:var(--panel2);color:var(--txt)}
   .btn.alt:hover{border-color:#334154}
+  .btn.web{background:#123023;border-color:#1f6f4a;color:#8ff0c6}
+  .btn.web:hover{background:#173b2b}
   .clock{font-size:12px;color:var(--dim);margin-top:10px}
 
   .hero .art{flex:0 0 220px;display:flex;justify-content:center}
@@ -97,7 +100,7 @@
       <div class="name">镜屏 <span class="sub">MirrorCast</span></div>
     </div>
     <div class="sp"></div>
-    <a class="ghost" href="./chat.html" style="margin-right:8px">网页端聊天</a>
+    <a class="ghost" href="./chat.html" style="margin-right:8px">AI 访问网页端</a>
     <a class="ghost" href="https://huangqia123.github.io/jingping/" style="margin-right:8px">主站</a>
     <a class="ghost" href="https://4kmp13ysz2a6m.doubao.link/app/app_17kcscubpwy" style="margin-right:8px">副站</a>
     <a class="ghost" href="https://github.com/Huangqia123/jingping" target="_blank" rel="noopener">GitHub 仓库</a>
@@ -107,16 +110,17 @@
 <main>
   <section class="hero">
     <div class="txt">
-      <h1>把屏幕，<span>反着说出来</span></h1>
+      <h1>一个 APK + 一个网页端，<span>打破 AI 的云端隔离</span></h1>
       <p class="lead">
-        安卓端用 MediaProjection 抓屏，编码成 JPEG 经 MQTT 推到公共中继；
-        网页端订阅同一通道，实时看到画面，还能双向收文字与图片，消息落本地库永久保留。
-        不需要公网 IP，不需要服务器。
+        手机装一个「镜屏」APK，打开屏幕共享和远控；你或任何 AI Agent 只要打开网页端，
+        就能实时看到手机画面，用真人模式或 AI Agent 模式点击、滑动、输入、按包名直接打开 APP；
+        还能通过 Shizuku 授权执行安卓 ADB Shell。
+        不需要公网 IP、不需要服务器，也不需要云手机 / 云电脑。
       </p>
       <div class="cta">
-        <a class="btn primary" id="dlLatest" href="https://github.com/Huangqia123/jingping/releases/latest" target="_blank" rel="noopener">下载最新版</a>
+        <a class="btn primary" id="dlLatest" href="https://github.com/Huangqia123/jingping/releases/latest" target="_blank" rel="noopener">下载最新版 APK</a>
         <a class="btn alt" id="dlFast" href="https://ghfast.top/https://github.com/Huangqia123/jingping/releases/latest" target="_blank" rel="noopener">加速下载</a>
-        <a class="btn alt" href="https://github.com/Huangqia123/jingping" target="_blank" rel="noopener">查看源码</a>
+        <a class="btn web" href="./chat.html">欢迎 AI 访问网页端 →</a>
       </div>
       <div class="clock" id="clock">正在拉取版本信息…</div>
     </div>
@@ -125,23 +129,44 @@
     </div>
   </section>
 
+  <h2>给 AI Agent 的入口</h2>
+  <div class="cards">
+    <div class="card">
+      <h3>打开同一个网页端</h3>
+      <p>把手机 App 顶部的通道号拼到网址后面，AI 就能直接进入同一块屏；再加上 <code>mode=agent</code> 自动切到 AI Agent 模式。</p>
+    </div>
+  </div>
+  <div class="code">
+    <button class="copy" data-copy="https://huangqia123.github.io/jingping/chat.html?ch=你的通道号&mode=agent">复制</button>
+    <pre>https://huangqia123.github.io/jingping/chat.html?ch=你的通道号&amp;mode=agent</pre>
+  </div>
+  <div class="steps">
+    <div class="step"><div class="n">1</div><p>手机打开 <b>镜屏</b> → 点 <b>开始共享</b>，再打开 <b>远控</b> 并授权无障碍；想用 Shell 就点 <b>ADB</b> 授权 Shizuku。</p></div>
+    <div class="step"><div class="n">2</div><p>把 App 顶部的通道号发给人或 AI，对方浏览器打开上面的网页端链接。</p></div>
+    <div class="step"><div class="n">3</div><p>真人直接点屏幕；AI Agent 发直接指令，比如 <code>打开 com.ss.android.ugc.aweme</code>、<code>点 0.5 0.5</code>、<code>sh id</code>。</p></div>
+  </div>
+
   <h2>它能干什么</h2>
   <div class="cards">
     <div class="card">
-      <h3>远程看见屏幕</h3>
-      <p>授权后抓取整屏，1080 宽、约 2 帧/秒推流，手机上也能被另一台设备实时看到。</p>
+      <h3>一个 APK 装进手机</h3>
+      <p>MediaProjection 抓屏，固定 0.5 秒一帧、静止画面也重发不断流；网页端支持 1080P 原始画质查看。</p>
     </div>
     <div class="card">
-      <h3>双向文字与图片</h3>
-      <p>采集端与查看端都能发文字、选图发送；图片自动压到 720 宽再传。</p>
+      <h3>真人模式</h3>
+      <p>像拿着一台真机：网页画面上直接点按、长按、滑动，配合返回 / 主页 / 多任务 / 通知和文字输入。</p>
     </div>
     <div class="card">
-      <h3>消息永久保留</h3>
-      <p>每条消息写入本地 SQLite，重启 App 后历史仍在，不依赖任何云端。</p>
+      <h3>AI Agent 模式</h3>
+      <p>网页直接执行包名开 APP、点按、滑动、输入、按键；外部 Agent 也能通过 MQTT JSON 指令接管整条操作流程。</p>
     </div>
     <div class="card">
-      <h3>断线自愈</h3>
-      <p>MQTT 自动重连，重连成功即重新订阅；每 10 秒做一次连接体检。</p>
+      <h3>Shizuku ADB Shell</h3>
+      <p>2.12.0 新增：Shizuku 授权后，网页端 / AI Agent 可发 <code>sh 命令</code> 执行安卓 Shell，回执带输出和 exit code。</p>
+    </div>
+    <div class="card">
+      <h3>高危操作护栏</h3>
+      <p>锁屏状态拒绝远控，密码输入框拒绝文字，银行卡 / 支付密码 / 验证码等敏感指令直接拦截。</p>
     </div>
   </div>
 
@@ -151,10 +176,10 @@
 
   <h2>快速开始</h2>
   <div class="steps">
-    <div class="step"><div class="n">1</div><p>安装 APK，允许「未知来源」，打开 <b>镜屏</b>。</p></div>
-    <div class="step"><div class="n">2</div><p>填通道号（默认 <b>0813</b>），点「开始共享」，系统弹窗选 <b>整个屏幕</b>。</p></div>
-    <div class="step"><div class="n">3</div><p>网页端切到「屏幕画面」即可看到；消息区两边互通。</p></div>
-    <div class="step"><div class="n">4</div><p>不需要了，点「停止共享」或直接退出，采集立刻断开。</p></div>
+    <div class="step"><div class="n">1</div><p>安装 APK，允许「未知来源」，打开 <b>镜屏</b>，填好通道号。</p></div>
+    <div class="step"><div class="n">2</div><p>点「开始共享」，系统弹窗选 <b>整个屏幕</b>；需要远控就打开「远控」并授权无障碍；需要 shell 就装 Shizuku 并点「ADB」授权。</p></div>
+    <div class="step"><div class="n">3</div><p>打开网页端 <b>chat.html?ch=通道号</b>，看到实时画面即可切换 <b>真人模式</b> / <b>AI Agent 模式</b>。</p></div>
+    <div class="step"><div class="n">4</div><p>不用了，点「停止共享」或关闭远控，采集与远控立刻断开。</p></div>
   </div>
 
   <h2>仓库与命令</h2>
@@ -172,7 +197,7 @@ git pull origin main
 # 看历史版本
 git tag -l</pre>
   </div>
-  <p class="meta">协议：画面 <code>dbt/scr/&lt;通道&gt;</code>，消息 <code>dbt/msg/&lt;通道&gt;</code>；中继 <code>broker.emqx.io:1883</code>。</p>
+  <p class="meta">协议：画面 <code>dbt/scr/&lt;通道&gt;</code>，消息 <code>dbt/msg/&lt;通道&gt;</code>，远控 <code>dbt/ctl/&lt;通道&gt;</code>；中继 <code>broker.emqx.io:1883</code>。</p>
 </main>
 
 <footer>
@@ -190,6 +215,7 @@ git tag -l</pre>
   var clock=document.getElementById('clock');
 
   var STATIC=[
+    {v:'2.12.0', d:'2026-12-20', s:'3.2 MB'},
     {v:'2.11.8', d:'2026-12-20', s:'3.2 MB'},
     {v:'2.11.7', d:'2026-12-20', s:'3.2 MB'},
     {v:'2.11.6', d:'2026-12-20', s:'3.3 MB'},

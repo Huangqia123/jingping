@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>镜屏 · 网页端聊天</title>
+<title>镜屏 · 网页端聊天与 AI 远控</title>
+<meta name="description" content="镜屏 MirrorCast 网页端：实时查看安卓屏幕，真人模式或 AI Agent 模式远程点击、滑动、输入、按包名打开 APP，支持 Shizuku ADB shell。">
 <link rel="icon" href="./assets/icon.png" />
 <style>
 :root{--bg:#0b0d10;--panel:#12161c;--line:#1e2631;--txt:#e6edf3;--dim:#8b98a8;--blue:#1d6fff}
@@ -44,6 +45,7 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
 .cmdRow input{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font-size:12px;outline:none}
 .cmdRow button{background:#123023;border:1px solid #1f6f4a;color:#3ddc97;border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer;white-space:nowrap}
 .cmdBox .tip{margin-top:6px}
+.cmdOut{display:none;margin:8px 0 0;padding:8px 10px;border:1px solid #1c2a36;border-radius:8px;background:#080c11;color:#cfe3ff;font:11px/1.55 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;max-height:200px;overflow:auto}
 .pane{margin-top:8px}
 .pane[hidden]{display:none!important}
 .keys{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
@@ -115,10 +117,11 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
     </div>
     <div class="cmdBox">
       <div class="cmdRow">
-        <input id="cmdInput" placeholder="直接指令：输 APP 包名打开（如 com.ss.android.ugc.aweme） / 点 0.5 0.5 / 返回 / 输入 你好" autocomplete="off" />
+        <input id="cmdInput" placeholder="直接指令：包名打开 / 点 0.5 0.5 / sh id / 返回 / 输入 你好" autocomplete="off" />
         <button id="cmdBtn" disabled>执行</button>
       </div>
-      <div class="tip">直接指令：<code>包名</code> 或 <code>打开 包名</code> 启动 APP；<code>点 x y</code>、<code>长按 x y</code>、<code>滑 x1 y1 x2 y2 [毫秒]</code>、<code>上滑/下滑</code>、<code>返回/主页/多任务/通知</code>、<code>输入 文字</code>、JSON 指令。坐标支持 0~1 或当前帧像素。密码输入框、锁屏、银行卡/支付密码等高危内容会被拒绝。</div>
+      <pre id="cmdOut" class="cmdOut"></pre>
+      <div class="tip">直接指令：<code>包名</code> 或 <code>打开 包名</code> 启动 APP；<code>点 x y</code>、<code>长按 x y</code>、<code>滑 x1 y1 x2 y2 [毫秒]</code>、<code>上滑/下滑</code>、<code>返回/主页/多任务/通知</code>、<code>输入 文字</code>、<code>sh 命令</code>（需 Shizuku ADB 授权，如 <code>sh dumpsys window | grep mCurrentFocus</code>）、JSON 指令。坐标支持 0~1 或当前帧像素。密码输入框、锁屏、银行卡/支付密码等高危内容会被拒绝。</div>
     </div>
     <div id="humanPane" class="pane">
       <div class="keys">
@@ -139,7 +142,7 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
         <button class="ghost" data-agent='{"a":"key","key":"back"}' disabled>返回</button>
         <button class="ghost" data-agent='{"a":"swipe","x1":0.5,"y1":0.8,"x2":0.5,"y2":0.2,"duration":300}' disabled>上滑</button>
       </div>
-      <div class="tip">AI Agent 模式：画面上的手工操作会带 <code>mode:"agent"</code>；外部 Agent 也可直接向 MQTT <code>dbt/ctl/&lt;roomKey&gt;</code> 发 <code>{"s":"ctl","mode":"agent","a":"tap","x":0.5,"y":0.5}</code>。</div>
+      <div class="tip">AI Agent 模式：画面上的手工操作会带 <code>mode:"agent"</code>；外部 Agent 也可直接向 MQTT <code>dbt/ctl/&lt;roomKey&gt;</code> 发 <code>{"s":"ctl","mode":"agent","a":"tap","x":0.5,"y":0.5}</code>，或发 <code>{"s":"ctl","mode":"agent","a":"sh","cmd":"id"}</code>（需 Shizuku 授权，回执里带 stdout/stderr 和 exit code）。</div>
     </div>
   </div>
 
@@ -173,6 +176,7 @@ let pollTimer = null, liveTimer = null;
 /* 远控状态 */
 let curMode = 'human';
 let remoteAllowed = false;
+let shReady = false;
 let lastCtlStateAt = 0;
 let frameInfo = '';
 let frameW = 0, frameH = 0;
@@ -289,10 +293,11 @@ function onCtlState(raw){
   lastCtlStateAt = now();
   const on = !!o.on;
   const acc = o.acc !== false;
+  shReady = !!o.sh;
   remoteAllowed = !!(on && acc);
   if (!on) remoteStateInfo = '房主未开启远控';
   else if (!acc) remoteStateInfo = '远控未就绪：请房主开启无障碍';
-  else remoteStateInfo = '远控已开启';
+  else remoteStateInfo = '远控已开启' + (shReady ? ' · ADB Shell 就绪' : ' · ADB 未授权');
   updateRemoteUI();
 }
 
@@ -302,12 +307,27 @@ function onAck(raw){
   if (o.s !== 'ack') return;
   const ok = !!o.ok;
   const who = o.mode === 'agent' ? 'Agent' : '真人';
-  $('ack').textContent = (ok ? '✓ ' : '✗ ') + who + ' ' + (o.a || '') + (o.why ? ' · ' + o.why : '');
+  let line = (ok ? '✓ ' : '✗ ') + who + ' ' + (o.a || '');
+  if (typeof o.code === 'number') line += ' · exit ' + o.code;
+  if (o.why) line += ' · ' + o.why;
+  $('ack').textContent = line;
   $('ack').style.color = ok ? '#3ddc97' : '#ff6b6b';
+  if (o.out !== undefined || typeof o.code === 'number') {
+    const box = $('cmdOut');
+    if (box) {
+      const out = (o.out || '').trim();
+      let show = out || '(无输出)';
+      if (!ok && o.why) show = (out ? out + '\n' : '') + '✗ ' + o.why;
+      box.textContent = show;
+      box.style.display = 'block';
+      box.scrollTop = box.scrollHeight;
+    }
+  }
 }
 
 function resetRemoteUI(){
   remoteAllowed = false;
+  shReady = false;
   lastCtlStateAt = 0;
   frameInfo = '';
   remoteStateInfo = '等待房主开启远控';
@@ -577,6 +597,16 @@ function runDirectCommand(rawInput){
   if (!raw) { ackLocal('先输入一条直接指令，比如：com.ss.android.ugc.aweme', true); return; }
   if (!remoteAllowed) { ackLocal('房主未开启远控', true); return; }
   if (looksHighRisk(raw)) { ackLocal('高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感指令', true); return; }
+  const outBox = $('cmdOut');
+  if (outBox) { outBox.style.display = 'none'; outBox.textContent = ''; }
+  let sm = raw.match(/^(?:sh|shell|exec|adb\s+shell|\$)\s+([\s\S]+)$/i);
+  if (sm) {
+    const cmd = sm[1].trim();
+    if (!cmd) { ackLocal('sh 命令不能为空', true); return; }
+    if (looksHighRisk(cmd)) { ackLocal('高危内容已拒绝：不支持支付密码/银行卡/锁屏密码等敏感 shell 命令', true); return; }
+    sendCtl({a:'sh', cmd: cmd}, curMode);
+    return;
+  }
   if (raw.startsWith('{')) {
     let o;
     try { o = JSON.parse(raw); } catch(e) { ackLocal('JSON 格式不对', true); return; }
@@ -671,6 +701,7 @@ if (fromUrl) {
   // 只有链接里明确带了通道号才自动连，其它一律留空等手动输入
   $('ch').value = fromUrl;
   connect();
+  if (u.searchParams.get('mode') === 'agent') switchMode('agent');
 } else {
   $('ch').value = '';
   $('ch').focus();
