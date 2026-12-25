@@ -154,7 +154,7 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
         <button class="ghost" data-agent='{"a":"key","key":"back"}' disabled>返回</button>
         <button class="ghost" data-agent='{"a":"swipe","x1":0.5,"y1":0.8,"x2":0.5,"y2":0.2,"duration":300}' disabled>上滑</button>
       </div>
-      <div class="tip">AI Agent 模式：画面上的手工操作会带 <code>mode:"agent"</code>；外部 Agent 也可直接向 MQTT <code>dbt/ctl/&lt;roomKey&gt;</code> 发 <code>{"s":"ctl","mode":"agent","a":"tap","x":0.5,"y":0.5}</code>，或发 <code>{"s":"ctl","mode":"agent","a":"sh","cmd":"id"}</code>（需 Shizuku 授权，回执里带 stdout/stderr 和 exit code）。</div>
+      <div class="tip">AI Agent 模式：画面上的手工操作会带 <code>mode:"agent"</code>；外部 Agent 也可直接向 WebSocket 中继发 <code>dbt/ctl/&lt;roomKey&gt;</code>（或调 relay.py 的 <code>pub</code> 指令） <code>{"s":"ctl","mode":"agent","a":"tap","x":0.5,"y":0.5}</code>，或发 <code>{"s":"ctl","mode":"agent","a":"sh","cmd":"id"}</code>（需 Shizuku 授权，回执里带 stdout/stderr 和 exit code）。</div>
     </div>
   </div>
 
@@ -172,13 +172,12 @@ body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,
 
   <div class="hint">
     同一通道号＝同一个房间，手机 App 和这里都能收发。<br>
-    中继走公共 broker.emqx.io。通道号请用 App 自动生成的随机串，别用 0813 这类好猜的号。
+    中继走云电脑上的 WebSocket 中继（relay.py，地址已内置，默认 <code>wss://…srv.us/ws</code>）；通道号请用 App 自动生成的随机串，别用 0813 这类好猜的号。
   </div>
   <input type="file" id="file" accept="image/*" hidden />
 </div>
 
-<script src="./assets/mqtt.min.js"></script>
-<script>if (typeof mqtt === "undefined") { document.write('<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"><\/script>'); }</script>
+<script src="./assets/jp-relay.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 let client = null, ch = '', myId = 'web_' + Math.random().toString(36).slice(2, 8);
@@ -408,26 +407,12 @@ function publish(kind, body){
   addBubble('out', kind, body, now(), '我·网页_' + nick());
 }
 
-/* 每秒主动拉一次保留消息，防止推送失效 */
-function startPoll(){
-  clearInterval(pollTimer);
-  pollTimer = setInterval(() => {
-    if (!ch) return;
-    try {
-      const c = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
-        clientId: 'poll_' + Math.random().toString(36).slice(2, 8),
-        clean: true, connectTimeout: 3000, reconnectPeriod: 0
-      });
-      c.on('connect', () => c.subscribe('dbt/msg/' + ch, { qos:1 }));
-      c.on('message', (t, m) => { handle(m.toString()); c.end(true); });
-      setTimeout(() => c.end(true), 1200);
-    } catch(e) {}
-  }, 1000);
-}
+/* WebSocket 中继在订阅时会自动补发 retained 消息，不需要旧版每秒轮询；保留空函数兼容旧调用 */
+function startPoll(){ clearInterval(pollTimer); }
 
 function connect(){
   if (typeof mqtt === 'undefined') {
-    $('state').textContent = 'MQTT 库没加载出来（cdn 被墙？），刷新页面再试';
+    $('state').textContent = '中继脚本没加载出来，刷新页面再试';
     return;
   }
   ch = roomKey();
@@ -436,7 +421,7 @@ function connect(){
   resetRemoteUI();
   $('go').disabled = true;
   $('state').textContent = '连接中…';
-  client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+  client = mqtt.connect(window.JP_RELAY_WS, {
     clientId: myId, clean: true, reconnectPeriod: 3000, connectTimeout: 6000
   });
   const t0 = Date.now();
@@ -482,7 +467,7 @@ function showPlaza(){
   const rooms = [];
   let pc;
   try {
-    pc = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+    pc = mqtt.connect(window.JP_RELAY_WS, {
       clientId: 'plz_' + Math.random().toString(36).slice(2, 9), clean: true,
       connectTimeout: 5000, reconnectPeriod: 0
     });
@@ -702,7 +687,7 @@ if (cmdBtnEl) cmdBtnEl.onclick = () => { runDirectCommand($('cmdInput').value); 
 const cmdInputEl = $('cmdInput');
 if (cmdInputEl) cmdInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runDirectCommand(cmdInputEl.value); } });
 
-/* ---------- 电脑本机文件 → 手机（分块过 MQTT，保存到 Download/JingpingInbox） ---------- */
+/* ---------- 电脑本机文件 → 手机（分块过 WebSocket 中继，保存到 Download/JingpingInbox） ---------- */
 function setFileState(msg, color){
   const fs = $('fileState');
   if (!fs) return;
@@ -726,7 +711,7 @@ async function publishFileChunk(topic, payload){
           if (err) reject(err instanceof Error ? err : new Error(String(err)));
           else resolve();
         };
-        const tm = setTimeout(() => finish(new Error('MQTT 发布超时')), 15000);
+        const tm = setTimeout(() => finish(new Error('中继发布超时')), 15000);
         try {
           client.publish(topic, payload, { qos: 1, retain: false }, finish);
         } catch (e) { finish(e); }
@@ -737,7 +722,7 @@ async function publishFileChunk(topic, payload){
       await new Promise(r => setTimeout(r, 500));
     }
   }
-  throw lastErr || new Error('网页端 MQTT 未连接');
+  throw lastErr || new Error('网页端未连接中继');
 }
 async function sendFileToPhone(file){
   if (!file) return;
@@ -745,12 +730,12 @@ async function sendFileToPhone(file){
   if (file.size <= 0) { setFileState('文件是空的', '#ff6b6b'); return; }
   if (file.size > 200 * 1024 * 1024) { setFileState('文件超过 200MB 上限', '#ff6b6b'); return; }
   if (!client || !client.connected) {
-    setFileState('等待网页端 MQTT 连上中继…', '#e5c07b');
+    setFileState('等待网页端连上中继…', '#e5c07b');
     for (let i = 0; i < 50 && (!client || !client.connected); i++) {
       await new Promise(r => setTimeout(r, 200));
     }
   }
-  if (!client || !client.connected) { setFileState('网页端 MQTT 未连接，先点「连接」', '#ff6b6b'); return; }
+  if (!client || !client.connected) { setFileState('网页端未连接中继，先点「连接」', '#ff6b6b'); return; }
   sendingFile = true;
   const fb = $('fileBox');
   if (fb) fb.classList.add('busy');
@@ -859,7 +844,7 @@ if (hdOverlayEl) hdOverlayEl.onclick = (e) => { if (e.target === hdOverlayEl) hd
 document.addEventListener('keydown', e => { if (e.key === 'Escape') hdOverlayEl.classList.remove('on'); });
 updateRemoteUI();
 
-/* 公共 broker 不保留消息，App 端每 2.4 秒重播一次远控状态；8 秒没心跳自动重新上锁 */
+/* 中继不持久化在线状态，App 端每 2.4 秒重播一次远控状态；8 秒没心跳自动重新上锁 */
 setInterval(() => {
   if (remoteAllowed && lastCtlStateAt && now() - lastCtlStateAt > 8000) {
     remoteAllowed = false;

@@ -38,12 +38,6 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
-import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
-import org.eclipse.paho.client.mqttv3.MqttCallbackExtended;
-import org.eclipse.paho.client.mqttv3.MqttClient;
-import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
-import org.eclipse.paho.client.mqttv3.MqttMessage;
-import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 
 import org.json.JSONObject;
 
@@ -76,7 +70,6 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_PROJECTION = 1001;
     private static final int REQ_IMAGE = 1003;
     private static final int REQ_AVATAR = 1004;
-    private static final String BROKER = "tcp://broker.emqx.io:1883";
     private static final String PREF = "camlink";
 
     private MediaProjectionManager mpm;
@@ -96,7 +89,8 @@ public class MainActivity extends AppCompatActivity {
     private TextView btnCtrl;
     private TextView btnAdb;
     private volatile boolean remoteCtrlOn = false;
-    private final ExecutorService shellExec = Executors.newSingleThreadExecutor();
+    // 每条 shell 命令独立线程：单条卡死也不会堵死后续 MQTT shell 指令
+    private final ExecutorService shellExec = Executors.newCachedThreadPool();
     private final ExecutorService fileExec = Executors.newSingleThreadExecutor();
     private static final int REQ_SHIZUKU = 2001;
     private static final Pattern SHELL_SENSITIVE_RE = Pattern.compile(
@@ -109,7 +103,7 @@ public class MainActivity extends AppCompatActivity {
     private String myName = "";
     private String myAvatarB64 = "";
     private String avatarFile = "";
-    private MqttClient mqtt;
+    private RelayClient mqtt;
     private final java.util.concurrent.ExecutorService mqttExec =
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private volatile String mqttTopic = "";
@@ -1022,14 +1016,34 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    private void startGuardService() {
+        try {
+            Intent svc = new Intent(this, KeepAliveService.class);
+            svc.setAction(KeepAliveService.ACTION_START);
+            ContextCompat.startForegroundService(this, svc);
+        } catch (Throwable ignored) {}
+    }
+
+    private void stopGuardService() {
+        try {
+            Intent svc = new Intent(this, KeepAliveService.class);
+            svc.setAction(KeepAliveService.ACTION_STOP);
+            startService(svc);
+        } catch (Throwable ignored) {}
+    }
+
     private void setRemoteControl(final boolean on, boolean announce) {
         if (remoteCtrlOn == on) {
             refreshCtrlButton();
-            if (on) publishCtlState(true);
+            if (on) {
+                startGuardService();
+                publishCtlState(true);
+            }
             return;
         }
         remoteCtrlOn = on;
         refreshCtrlButton();
+        if (on) startGuardService(); else stopGuardService();
         final String rk = roomKey();
         final String ctlTopic = "dbt/ctl/" + rk;
         publishCtlState(on);
@@ -1064,10 +1078,7 @@ public class MainActivity extends AppCompatActivity {
                     j.put("sh", ShizukuShell.isAuthorized());
                     j.put("room", rk);
                     j.put("t", System.currentTimeMillis());
-                    MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
-                    m.setQos(1);
-                    m.setRetained(false);
-                    mqtt.publish(stTopic, m);
+                    mqtt.publish(stTopic, j.toString(), false);
                 } catch (Throwable ignored) {}
             }
         });
@@ -1095,13 +1106,11 @@ public class MainActivity extends AppCompatActivity {
                 j.put("code", exitCode == null ? -1 : exitCode.intValue());
             }
             j.put("t", System.currentTimeMillis());
-            final MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
-            m.setQos(0);
-            m.setRetained(false);
+            final String payload = j.toString();
             mqttExec.execute(new Runnable() {
                 @Override public void run() {
                     try {
-                        if (mqtt != null && mqtt.isConnected()) mqtt.publish(ackTopic, m);
+                        if (mqtt != null && mqtt.isConnected()) mqtt.publish(ackTopic, payload, false);
                     } catch (Throwable ignored) {}
                 }
             });
@@ -1120,13 +1129,11 @@ public class MainActivity extends AppCompatActivity {
             if (ok && path != null && !path.isEmpty()) j.put("out", path);
             if (!ok && why != null && !why.isEmpty()) j.put("why", why);
             j.put("t", System.currentTimeMillis());
-            final MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
-            m.setQos(1);
-            m.setRetained(false);
+            final String payload = j.toString();
             mqttExec.execute(new Runnable() {
                 @Override public void run() {
                     try {
-                        if (mqtt != null && mqtt.isConnected()) mqtt.publish(ackTopic, m);
+                        if (mqtt != null && mqtt.isConnected()) mqtt.publish(ackTopic, payload, false);
                     } catch (Throwable ignored) {}
                 }
             });
@@ -1305,32 +1312,27 @@ public class MainActivity extends AppCompatActivity {
     private void connectInline() {
         try {
             if (mqtt != null) {
-                try { if (mqtt.isConnected()) mqtt.disconnect(); } catch (Throwable ignored) {}
+                try { mqtt.disconnect(); } catch (Throwable ignored) {}
                 mqtt = null;
             }
-            mqtt = new MqttClient(BROKER, "andc_" + UUID.randomUUID().toString().substring(0, 8),
-                    new MemoryPersistence());
-            MqttConnectOptions o = new MqttConnectOptions();
-            o.setCleanSession(true);
-            o.setAutomaticReconnect(true);
-            o.setConnectionTimeout(10);
-            o.setKeepAliveInterval(20);
-            mqtt.setCallback(new MqttCallbackExtended() {
+            final RelayClient rc = new RelayClient(RelayConfig.url(MainActivity.this),
+                    "andc_" + UUID.randomUUID().toString().substring(0, 8));
+            rc.setCallback(new RelayClient.Callback() {
                 @Override
-                public void connectComplete(boolean reconnect, String serverURI) {
+                public void onOpen(boolean reconnect, String url) {
                     postChatState((reconnect ? "已重连 · " : "已连接 · ") + chatTopic());
                     subscribeSafe(1);
                     if (remoteCtrlOn) publishCtlState(true);
                 }
 
                 @Override
-                public void connectionLost(Throwable cause) {
+                public void onClosed(String why) {
                     postChatState("中继断开，自动重连…");
                 }
 
                 @Override
-                public void messageArrived(String topic, MqttMessage message) {
-                    String raw = new String(message.getPayload());
+                public void onMessage(String topic, String payload) {
+                    String raw = payload;
                     if (topic != null && topic.equals(controlTopic())) {
                         onControlMessage(raw);
                         return;
@@ -1343,11 +1345,9 @@ public class MainActivity extends AppCompatActivity {
                     }
                     onRemoteMessage(raw);
                 }
-
-                @Override
-                public void deliveryComplete(IMqttDeliveryToken token) {}
             });
-            mqtt.connect(o);
+            mqtt = rc;   // 先挂字段：onOpen 回调里还会用到 mqtt
+            rc.connect(10000L);
             postChatState("已连接 · " + chatTopic());
             subscribeSafe(1);
             mqttExec.execute(new Runnable() { @Override public void run() { publishPresenceNow(); } });
@@ -1368,32 +1368,28 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void pollOnce() {
-        MqttClient pc = null;
+        RelayClient pc = null;
         try {
-            pc = new MqttClient(BROKER, "poll_" + UUID.randomUUID().toString().substring(0, 8),
-                    new MemoryPersistence());
-            MqttConnectOptions o = new MqttConnectOptions();
-            o.setCleanSession(true);
-            o.setConnectionTimeout(3);
+            pc = new RelayClient(RelayConfig.url(this), "poll_" + UUID.randomUUID().toString().substring(0, 8));
             final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
             final String[] got = {null};
-            pc.setCallback(new MqttCallbackExtended() {
-                @Override public void connectComplete(boolean r, String u) {}
-                @Override public void connectionLost(Throwable t) {}
-                @Override public void deliveryComplete(IMqttDeliveryToken t) {}
-                @Override public void messageArrived(String topic, MqttMessage m) {
-                    got[0] = new String(m.getPayload());
-                    latch.countDown();
+            pc.setCallback(new RelayClient.Callback() {
+                @Override public void onOpen(boolean r, String u) {}
+                @Override public void onClosed(String why) {}
+                @Override public void onMessage(String topic, String payload) {
+                    if (got[0] == null) {
+                        got[0] = payload;
+                        latch.countDown();
+                    }
                 }
             });
-            pc.connect(o);
+            pc.connect(3000L);
             pc.subscribe(chatTopic(), 1);
             latch.await(800, java.util.concurrent.TimeUnit.MILLISECONDS);
             if (got[0] != null) onRemoteMessage(got[0]);
         } catch (Exception ignored) {
         } finally {
-            try { if (pc != null && pc.isConnected()) pc.disconnect(); } catch (Exception ignored) {}
-            try { if (pc != null) pc.close(); } catch (Exception ignored) {}
+            try { if (pc != null) pc.disconnect(); } catch (Exception ignored) {}
         }
     }
 
@@ -1491,6 +1487,7 @@ public class MainActivity extends AppCompatActivity {
                 try {
                     store.insert("out", kind, body, ts, channel, "软件_" + myName, myAvatarB64);
                     if (mqtt == null || !mqtt.isConnected()) connectInline();
+                    if (mqtt == null || !mqtt.isConnected()) throw new java.io.IOException("中继未连接");
                     JSONObject o = new JSONObject();
                     o.put("s", "msg");
                     o.put("from", "sender");
@@ -1501,10 +1498,7 @@ public class MainActivity extends AppCompatActivity {
                     o.put("src", "app");
                     o.put("n", myName);
                     if (!myAvatarB64.isEmpty()) o.put("a", myAvatarB64);
-                    MqttMessage mm = new MqttMessage(o.toString().getBytes("UTF-8"));
-                    mm.setQos(1);
-                    mm.setRetained(true);
-                    mqtt.publish(chatTopic(), mm);
+                    mqtt.publish(chatTopic(), o.toString(), true);
                 } catch (Exception e) {
                     postChatState("发送失败：" + e.getClass().getSimpleName());
                 }
@@ -1886,18 +1880,12 @@ public class MainActivity extends AppCompatActivity {
                 j.put("ch", roomKey());
                 j.put("n", TextUtils.isEmpty(myName) ? "匿名房主" : myName);
                 j.put("t", System.currentTimeMillis());
-                MqttMessage m = new MqttMessage(j.toString().getBytes("UTF-8"));
-                m.setRetained(true);
-                mqtt.publish(t, m);
+                mqtt.publish(t, j.toString(), true);
             } else {
-                MqttMessage m = new MqttMessage(new byte[0]);
-                m.setRetained(true);
-                mqtt.publish(t, m);
+                mqtt.publish(t, "", true);   // 空负载 retain = 从广场摘掉
                 if (!TextUtils.isEmpty(roomPwd)) {
                     // 设了口令的房间，哪怕之前挂过，也要摘掉
-                    MqttMessage m2 = new MqttMessage(new byte[0]);
-                    m2.setRetained(true);
-                    mqtt.publish("dbt/pub/list/" + currentChannel().trim().toLowerCase(), m2);
+                    mqtt.publish("dbt/pub/list/" + currentChannel().trim().toLowerCase(), "", true);
                 }
             }
         } catch (Exception e) {
@@ -1966,28 +1954,24 @@ public class MainActivity extends AppCompatActivity {
         final Set<String> seen = new HashSet<String>();
         new Thread(new Runnable() {
             @Override public void run() {
-                MqttClient pc = null;
+                RelayClient pc = null;
                 try {
-                    pc = new MqttClient(BROKER, "plz" + UUID.randomUUID().toString().substring(0, 8),
-                            new MemoryPersistence());
-                    MqttConnectOptions o = new MqttConnectOptions();
-                    o.setCleanSession(true);
-                    o.setConnectionTimeout(10);
-                    pc.setCallback(new MqttCallbackExtended() {
-                        @Override public void connectComplete(boolean r, String s) {}
-                        @Override public void connectionLost(Throwable c) {}
-                        @Override public void deliveryComplete(IMqttDeliveryToken t) {}
-                        @Override public void messageArrived(String topic, MqttMessage m) {
+                    pc = new RelayClient(RelayConfig.url(MainActivity.this),
+                            "plz" + UUID.randomUUID().toString().substring(0, 8));
+                    pc.setCallback(new RelayClient.Callback() {
+                        @Override public void onOpen(boolean r, String u) {}
+                        @Override public void onClosed(String why) {}
+                        @Override public void onMessage(String topic, String payload) {
                             try {
-                                if (m.getPayload() == null || m.getPayload().length == 0) return;
-                                org.json.JSONObject j = new org.json.JSONObject(new String(m.getPayload(), "UTF-8"));
+                                if (payload == null || payload.isEmpty()) return;
+                                org.json.JSONObject j = new org.json.JSONObject(payload);
                                 String ch = j.optString("ch", "");
                                 if (TextUtils.isEmpty(ch) || !seen.add(ch)) return;
                                 rooms.add(new String[]{ch, j.optString("n", "匿名房主")});
                             } catch (Exception ignore) {}
                         }
                     });
-                    pc.connect(o);
+                    pc.connect(10000L);
                     pc.subscribe("dbt/pub/list/+", 1);
                     Thread.sleep(4000);
                 } catch (Exception e) {
@@ -2169,6 +2153,7 @@ public class MainActivity extends AppCompatActivity {
             remoteCtrlOn = false;
             publishCtlState(false);
         }
+        stopGuardService();
         super.onDestroy();
     }
 }

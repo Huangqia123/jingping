@@ -1,11 +1,12 @@
 # 镜屏 · MirrorCast
 
 一块可以「反向看回去」的屏：安卓端用 MediaProjection 抓屏，按 2 fps 编码为 JPEG，
-经 MQTT 推到公共中继，网页端订阅同一个通道就能实时看到画面，并支持双向文字 / 图片消息。
+经 **WebSocket 中继**（`relay/relay.py`）推给网页端 / AI Agent，网页端订阅同一个通道就能实时看到画面，并支持双向文字 / 图片消息与反向远控。
 
-- 不需要公网 IP、不需要服务器
-- 中继：`broker.emqx.io:1883`
-- 画面通道：`dbt/scr/<通道>`；消息通道：`dbt/msg/<通道>`
+- 3.0.0 起**彻底移除 MQTT / Paho**，改用自托管 WebSocket 中继（纯 JSON 文本帧，支持 `+`/`#` 通配与 retained）
+- 默认中继：`wss://krj4jnazvj2q4hgslfte4ydiqi.srv.us/ws`（云电脑 `relay.py :8770`，srv.us 固定隧道；App 内可在「房间设置」改地址，网页端用 `?relay=wss://...` 覆盖）
+- 自启：云电脑上 `bash 云电脑/镜屏中继启动.sh`（起 `relay.py` + srv.us 隧道并自检）
+- 画面通道：`dbt/scr/<通道>`；消息通道：`dbt/msg/<通道>`；远控：`dbt/ctl/<通道>`；回执：`dbt/ack/<通道>`
 - 聊天记录落在本地 SQLite（`chat.db`），重启不丢
 
 ## 版本
@@ -25,6 +26,8 @@
 | 2.12.0 | 接入 Shizuku：App 顶部新增「ADB」授权按钮；远控开启时可从网页端 / AI Agent 执行 `sh` 安卓 Shell（UID 2000），回执带 stdout/stderr 与 exit code；网页端支持 `sh 命令` 直接指令、输出框与 `?mode=agent` 自动进入 AI Agent 模式 |
 | 2.12.1 | 网页端新增「拖文件到手机」：电脑本机文件直接拖入/点选，经 MQTT 分块传输到 App，自动保存到公共 `Download/JingpingInbox/` 并回执真实路径，可接 `sh` 安装 APK；单文件上限 200MB |
 | 2.12.2 | 远控状态心跳改非 retained，避免 App 被杀后网页端误判；新增 `--ez auto_remote true` 本机 intent 开关（无障碍已开时启动即开启远控），便于升级安装后自动恢复远控 / 文件接收 |
+| 2.12.3 | 远控守护前台服务 KeepAliveService：远控期间保活心跳 / Shizuku Shell / 无障碍服务，降低被系统冻结概率（未单独发版，功能并入 3.0.0） |
+| 3.0.0 | **去 MQTT**：新增 `relay/relay.py` WebSocket 中继 + `RelayClient`（OkHttp WebSocket）替换 Paho；网页端用 `assets/jp-relay.js` 替换 `mqtt.min.js`；默认走云电脑 `wss://…srv.us/ws`，协议与功能（实时画面、聊天、远控、sh、传文件、广场）保持兼容 |
 
 ## 反向远控（2.11.6+）
 
@@ -34,7 +37,7 @@
 
 - **实时画面**：订阅 `dbt/scr/<roomKey>`，显示抓屏帧
 - **真人模式**：直接点按 / 长按 / 拖动画面，或点 返回 / 主页 / 多任务 / 输入文字
-- **AI Agent 模式**：页面内可发 JSON 指令；外部 Agent 也可以直接向 `dbt/ctl/<roomKey>` 发 MQTT JSON
+- **AI Agent 模式**：页面内可发 JSON 指令；外部 Agent 也可以直接向中继发 `dbt/ctl/<roomKey>` 的 JSON（`{"t":"pub","topic":"dbt/ctl/<roomKey>","d":"<指令 JSON 字符串>"}`）
 - **直接指令（网页端）**：输入区可直接输入 APP 包名（如 `com.ss.android.ugc.aweme`）或 `打开 包名` 启动应用；还支持 `点 x y`、`长按 x y`、`滑 x1 y1 x2 y2 [毫秒]`、`上滑/下滑`、`返回/主页/多任务/通知`、`输入 文字`、`sh 命令`、JSON 指令
 - **Shizuku ADB Shell（2.12.0+）**：手机安装并启动 Shizuku 后，在镜屏顶部点「ADB」授权；远控开启且非锁屏时，网页端 `sh <命令>` 或外部 Agent 发送 `{"s":"ctl","mode":"agent","a":"sh","cmd":"id"}`，App 以 shell（UID 2000）执行，回执附带 `out` 与 `code`
 - **拖文件到手机（2.12.1+）**：远控开启时，把电脑上的文件拖进网页端「拖文件到手机」区域（或点击选择），网页按 32KB 分块经 `dbt/ctl/<roomKey>` 发送；App 拼接完成后写入公共 `Download/JingpingInbox/` 并通过 `dbt/ack/<roomKey>` 回执真实路径（`{"s":"ack","a":"file","ok":true,"id":"...","out":"/storage/emulated/0/Download/JingpingInbox/..."}`）。单文件上限 200MB；APK 保存后可直接 `sh pm install -r <路径>`
@@ -68,5 +71,6 @@
 ## 说明
 
 - 仅在授权后采集，前台通知常驻，可随时停止
-- 画面帧走公网明文 MQTT，不要用于敏感内容
+- 画面帧经 wss 走自托管中继，敏感内容同样不要传
+- 中继中继协议见 `relay/relay.py` 顶部注释；也可 `python3 relay/relay.py --port 8770` 自建
 - 本项目仅为自用调试工具，请勿用于未经授权的设备

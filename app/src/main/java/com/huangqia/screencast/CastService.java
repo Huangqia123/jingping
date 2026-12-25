@@ -29,10 +29,6 @@ import android.view.WindowManager;
 
 import androidx.annotation.Nullable;
 
-import org.eclipse.paho.client.mqttv3.MqttClient;
-import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
-import org.eclipse.paho.client.mqttv3.MqttMessage;
-import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -55,7 +51,6 @@ public class CastService extends Service {
     public static volatile boolean ALIVE = false;
 
     private static final String TAG = "CastService";
-    private static final String BROKER = "tcp://broker.emqx.io:1883";
     private static final String NOTIFY_CHANNEL = "cast";
     private static final int OUT_W = 1080;
     private static final int JPEG_QUALITY = 70;
@@ -80,7 +75,7 @@ public class CastService extends Service {
     private Handler netHandler;
     private PowerManager.WakeLock wakeLock;
 
-    private volatile MqttClient mqtt;
+    private volatile RelayClient mqtt;
     private String topic = "dbt/scr/0813";
     private int outW, outH;
     private Bitmap target;
@@ -124,15 +119,12 @@ public class CastService extends Service {
                 if (mqtt == null || !mqtt.isConnected()) {
                     connectMqttNow();
                 }
-                MqttClient c = mqtt;
+                RelayClient c = mqtt;
                 if (c == null || !c.isConnected()) {
-                    LAST_ERR = "MQTT 未连接";
+                    LAST_ERR = "中继未连接";
                     return;
                 }
-                MqttMessage msg = new MqttMessage(payload.getBytes(StandardCharsets.UTF_8));
-                msg.setQos(0);
-                msg.setRetained(false);
-                c.publish(topic, msg);
+                if (!c.publish(topic, payload, false)) throw new java.io.IOException("中继发送队列已满");
                 int n = SENT.incrementAndGet();
                 LAST_TS.set(System.currentTimeMillis());
                 if (n == 1) LAST_ERR = "首帧已发出";
@@ -258,35 +250,29 @@ public class CastService extends Service {
     private void connectMqttNow() {
         if (mqtt != null && mqtt.isConnected()) return;
         closeMqttQuietly();
-        MqttClient c = null;
+        RelayClient c = null;
         try {
             String cid = "and_" + UUID.randomUUID().toString().substring(0, 8);
-            c = new MqttClient(BROKER, cid, new MemoryPersistence());
-            MqttConnectOptions opt = new MqttConnectOptions();
-            opt.setAutomaticReconnect(true);
-            opt.setCleanSession(true);
-            opt.setConnectionTimeout(4);
-            opt.setKeepAliveInterval(15);
-            c.connect(opt);
-            mqtt = c;
+            c = new RelayClient(RelayConfig.url(this), cid);
+            mqtt = c;   // 先挂字段：onOpen 回调里可能立刻用到
+            c.connect(6000L);
             LAST_ERR = "已连接中继";
-            Log.i(TAG, "mqtt connected, topic=" + topic);
+            Log.i(TAG, "relay connected, topic=" + topic);
         } catch (Exception e) {
-            LAST_ERR = "MQTT: " + e.getClass().getSimpleName() + " " + e.getMessage();
-            Log.e(TAG, "mqtt connect failed", e);
+            LAST_ERR = "中继: " + e.getClass().getSimpleName() + " " + e.getMessage();
+            Log.e(TAG, "relay connect failed", e);
             if (c != null) {
-                try { c.close(); } catch (Throwable ignored) {}
+                try { c.disconnect(); } catch (Throwable ignored) {}
             }
+            if (mqtt == c) mqtt = null;
         }
     }
 
     private void closeMqttQuietly() {
-        MqttClient old = mqtt;
+        RelayClient old = mqtt;
         mqtt = null;
         if (old == null) return;
-        // 强制快速断开，避免网络差时 disconnect() 卡住网络线程
-        try { old.disconnectForcibly(0, 100, false); } catch (Throwable ignored) {}
-        try { old.close(); } catch (Throwable ignored) {}
+        try { old.disconnect(); } catch (Throwable ignored) {}
     }
 
     private void startWatchdog() {

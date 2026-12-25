@@ -158,7 +158,7 @@
     </div>
     <div class="card">
       <h3>AI Agent 模式</h3>
-      <p>网页直接执行包名开 APP、点按、滑动、输入、按键；外部 Agent 也能通过 MQTT JSON 指令接管整条操作流程。</p>
+      <p>网页直接执行包名开 APP、点按、滑动、输入、按键；外部 Agent 也能通过 WebSocket 中继的 JSON 指令接管整条操作流程。</p>
     </div>
     <div class="card">
       <h3>Shizuku ADB Shell</h3>
@@ -201,12 +201,12 @@ git pull origin main
 # 看历史版本
 git tag -l</pre>
   </div>
-  <p class="meta">协议：画面 <code>dbt/scr/&lt;通道&gt;</code>，消息 <code>dbt/msg/&lt;通道&gt;</code>，远控 <code>dbt/ctl/&lt;通道&gt;</code>；中继 <code>broker.emqx.io:1883</code>。</p>
+  <p class="meta">协议：画面 <code>dbt/scr/&lt;通道&gt;</code>，消息 <code>dbt/msg/&lt;通道&gt;</code>，远控 <code>dbt/ctl/&lt;通道&gt;</code>；中继为自托管 WebSocket <code>wss://krj4jnazvj2q4hgslfte4ydiqi.srv.us/ws</code>（<code>relay.py</code>，不再用公共 MQTT）。</p>
 </main>
 
 <footer>
   镜屏 MirrorCast · 自用调试工具，请勿用于未经授权的设备<br>
-  画面帧走公网明文 MQTT，敏感内容不要传
+  画面帧走 WebSocket 中继（wss 加密），敏感内容同样不要传
 </footer>
 
 <script>
