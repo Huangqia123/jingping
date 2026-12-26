@@ -1,0 +1,1 @@
+a1fd4f23486cf0e358c1dccfd889ebb8e315ea8f3c350010e37d1a503ef47b29  dist/jingping-3.0.1.apk

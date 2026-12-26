@@ -28,6 +28,7 @@
 | 2.12.2 | 远控状态心跳改非 retained，避免 App 被杀后网页端误判；新增 `--ez auto_remote true` 本机 intent 开关（无障碍已开时启动即开启远控），便于升级安装后自动恢复远控 / 文件接收 |
 | 2.12.3 | 远控守护前台服务 KeepAliveService：远控期间保活心跳 / Shizuku Shell / 无障碍服务，降低被系统冻结概率（未单独发版，功能并入 3.0.0） |
 | 3.0.0 | **去 MQTT**：新增 `relay/relay.py` WebSocket 中继 + `RelayClient`（OkHttp WebSocket）替换 Paho；网页端用 `assets/jp-relay.js` 替换 `mqtt.min.js`；默认走云电脑 `wss://…srv.us/ws`，协议与功能（实时画面、聊天、远控、sh、传文件、广场）保持兼容 |
+| 3.0.1 | **TAIH 联动增强**：`MainActivity` 改 `singleTop`，镜屏已在运行时经 `onNewIntent` 也能收到 `auto_remote`；收到 `auto_remote`（含 `from_taih=true`）时 Toast 明确提示远控是否开启/无障碍是否就绪 |
 
 ## 反向远控（2.11.6+）
 

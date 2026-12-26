@@ -388,13 +388,30 @@ public class MainActivity extends AppCompatActivity {
         handleAutoRemote(intent);
     }
 
-    /** 本机 shell/ADB 可用 intent 显式开启远控（需无障碍已授权）：am start ... --ez auto_remote true */
+    /**
+     * 外部联动入口（Termux AI Harness 2.1.6+ 或本机 shell/ADB）：
+     * am start ... --ez auto_remote true
+     * 无障碍已授权且未在远控时自动开启远控；已开启 / 未授权都会给出可见反馈。
+     */
     private void handleAutoRemote(Intent intent) {
         if (intent == null || !intent.getBooleanExtra("auto_remote", false)) return;
         ui.postDelayed(new Runnable() {
             @Override public void run() {
-                if (!remoteCtrlOn && isAccessibilityEnabled()) {
+                if (remoteCtrlOn) {
+                    Toast.makeText(MainActivity.this,
+                            "收到联动启动：镜屏远控已在运行",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (isAccessibilityEnabled()) {
                     setRemoteControl(true, false);
+                    Toast.makeText(MainActivity.this,
+                            "收到联动启动：镜屏远控已自动开启",
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(MainActivity.this,
+                            "收到联动启动，但镜屏无障碍服务未开启：请先开启无障碍，再点一次「镜屏」",
+                            Toast.LENGTH_LONG).show();
                 }
             }
         }, 600);
