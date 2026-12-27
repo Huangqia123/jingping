@@ -18,8 +18,8 @@ import android.util.Log;
 import androidx.annotation.Nullable;
 
 /**
- * 远控守护前台服务：保持 MQTT 心跳、Shizuku Shell 与无障碍远控在后台不被系统冻结。
- * 仅在用户开启「远控」时启动，关闭远控即停止；通知常驻提醒。
+ * 镜屏后台连接守护前台服务：持有独立于 Activity 的 WebSocket 中继长连接、自动重连、
+ * 心跳与远控执行核心（BackgroundCore）。Activity 退后台或被回收也不断连；通知常驻提醒。
  */
 public class KeepAliveService extends Service {
     public static final String ACTION_START = "com.huangqia.screencast.GUARD_START";
@@ -58,6 +58,7 @@ public class KeepAliveService extends Service {
         super.onCreate();
         running = true;
         handler = new Handler(Looper.getMainLooper());
+        BackgroundCore.get(getApplicationContext()).start();
     }
 
     @Override
@@ -67,6 +68,7 @@ public class KeepAliveService extends Service {
             return START_NOT_STICKY;
         }
         startForegroundWithNotification();
+        BackgroundCore.get(getApplicationContext()).start();
         acquireWakeLock();
         if (handler != null) {
             handler.removeCallbacks(renewWake);
@@ -80,8 +82,8 @@ public class KeepAliveService extends Service {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (Build.VERSION.SDK_INT >= 26) {
                 NotificationChannel ch = new NotificationChannel(
-                        CHANNEL_ID, "远控守护", NotificationManager.IMPORTANCE_LOW);
-                ch.setDescription("镜屏远控期间保持 MQTT 与 Shizuku Shell 在线");
+                        CHANNEL_ID, "后台连接守护", NotificationManager.IMPORTANCE_LOW);
+                ch.setDescription("镜屏切后台时保持 WebSocket 中继连接与远控待命");
                 ch.setShowBadge(false);
                 if (nm != null) nm.createNotificationChannel(ch);
             }
@@ -92,8 +94,8 @@ public class KeepAliveService extends Service {
             Notification.Builder b = Build.VERSION.SDK_INT >= 26
                     ? new Notification.Builder(this, CHANNEL_ID)
                     : new Notification.Builder(this);
-            b.setContentTitle("镜屏远控守护中")
-                    .setContentText("MQTT / Shizuku Shell 保持在线")
+            b.setContentTitle("镜屏后台连接守护中")
+                    .setContentText("中继长连接 · 断开自动重连 · 远控随时待命")
                     .setSmallIcon(android.R.drawable.ic_menu_view)
                     .setOngoing(true)
                     .setShowWhen(false)
@@ -135,6 +137,7 @@ public class KeepAliveService extends Service {
     public void onDestroy() {
         running = false;
         if (handler != null) handler.removeCallbacksAndMessages(null);
+        BackgroundCore.get(getApplicationContext()).stop();
         releaseWakeLock();
         try { stopForeground(true); } catch (Throwable ignored) {}
         super.onDestroy();

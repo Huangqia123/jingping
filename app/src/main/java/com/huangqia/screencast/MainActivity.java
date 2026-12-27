@@ -59,7 +59,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 
-public class MainActivity extends AppCompatActivity {
+public class MainActivity extends AppCompatActivity implements BackgroundCore.UiCallback {
 
     private GhPanel ghPanel;
     private android.speech.tts.TextToSpeech tts;
@@ -377,6 +377,9 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        // 先拉起后台中继守护服务：Activity 退后台/被回收时远控长连接由它继续持有
+        BackgroundCore.get(getApplicationContext());
+        startGuardService();
         connectChat();
         // 不再每秒新建客户端轮询：retained + 自动重连已够，轮询是 ANR 主因之一
         ui.post(tick);
@@ -386,7 +389,6 @@ public class MainActivity extends AppCompatActivity {
                     if (mqtt != null && mqtt.isConnected()) {
                         mqtt.subscribe(chatTopic(), 1);
                         mqtt.subscribe("dbt/msg/+", 1);
-                        if (remoteCtrlOn) mqtt.subscribe(controlTopic(), 1);
                     }
                 } catch (Exception ignored) {}
                 ui.postDelayed(this, 6000);
@@ -1131,6 +1133,12 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        BackgroundCore.bindUi(this);
+        BackgroundCore core = BackgroundCore.get(getApplicationContext());
+        remoteCtrlOn = core.isRemoteOn();
+        remoteChannel = core.getRemoteChannel();
+        refreshCtrlButton();
+        refreshAdbButton();
         if (pendingA11yStart && !remoteCtrlOn && RemoteControlService.isReady()) {
             pendingA11yStart = false;
             setRemoteControl(true, "accessibility", true);
@@ -1173,66 +1181,30 @@ public class MainActivity extends AppCompatActivity {
             }
             remoteChannel = channel;
         }
-        if (remoteCtrlOn == on) {
-            refreshCtrlButton();
-            if (on) {
-                startGuardService();
-                publishCtlState(true);
-            }
-            return;
-        }
+        boolean changed = (remoteCtrlOn != on);
         remoteCtrlOn = on;
         pendingAdbStart = false;
         pendingA11yStart = false;
         refreshCtrlButton();
-        if (on) startGuardService(); else stopGuardService();
-        final String rk = roomKey();
-        final String ctlTopic = "dbt/ctl/" + rk;
-        publishCtlState(on);
-        mqttExec.execute(new Runnable() {
-            @Override public void run() {
-                try {
-                    if (mqtt != null && mqtt.isConnected()) {
-                        if (on) mqtt.subscribe(ctlTopic, 1);
-                        else {
-                            try { mqtt.unsubscribe(ctlTopic); } catch (Throwable ignored) {}
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-        });
+        // 后台服务始终保活：开关状态、订阅控制主题、心跳与自动重连都由 BackgroundCore 负责
+        startGuardService();
+        BackgroundCore.get(getApplicationContext()).setRemote(on, remoteChannel);
         if (announce) {
             String how = "adb".equals(remoteChannel) ? "ADB" : "无障碍";
-            Toast.makeText(this, on ? "远控已开启（" + how + "）：仅当前房间，可随时再点关闭" : "远控已关闭", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, on ? "远控已开启（" + how + "）：后台持续在线，可随时再点关闭" : "远控已关闭", Toast.LENGTH_SHORT).show();
         }
     }
 
+    /** 状态变化时通知后台核心立即重发 ctlstate。 */
     private void publishCtlState(final boolean on) {
-        final String rk = roomKey();
-        final String stTopic = "dbt/ctlstate/" + rk;
-        final String via = remoteChannel;
-        mqttExec.execute(new Runnable() {
-            @Override public void run() {
-                try {
-                    if (mqtt == null || !mqtt.isConnected()) return;
-                    JSONObject j = new JSONObject();
-                    j.put("s", "ctlstate");
-                    j.put("on", on);
-                    // acc 对旧网页/Agent 表示“远控通道已就绪”；a11y 才是无障碍服务真实状态
-                    boolean a11y = RemoteControlService.isReady();
-                    boolean sh = ShizukuShell.isAuthorized();
-                    boolean ready = "adb".equals(via) ? sh : a11y;
-                    j.put("acc", a11y || (on && "adb".equals(via) && sh));
-                    j.put("a11y", a11y);
-                    j.put("sh", sh);
-                    j.put("via", on ? via : "");
-                    j.put("ready", on && ready);
-                    j.put("room", rk);
-                    j.put("t", System.currentTimeMillis());
-                    mqtt.publish(stTopic, j.toString(), false);
-                } catch (Throwable ignored) {}
-            }
-        });
+        try { BackgroundCore.get(getApplicationContext()).publishStateNow(); } catch (Throwable ignored) {}
+    }
+
+    @Override public void onCoreControlDone(String suffix) {
+        ctrlRxCount++;
+        if (rxLine != null) {
+            rxLine.setText("收到 " + rxCount + " 条 · 远控 " + ctrlRxCount + " 次 · " + suffix);
+        }
     }
 
     private void publishCtlAck(final String id, final String a, final boolean ok,
@@ -1466,7 +1438,6 @@ public class MainActivity extends AppCompatActivity {
         java.util.List<String> topics = new java.util.ArrayList<String>();
         topics.add(chatTopic());
         topics.add("dbt/msg/+");
-        if (remoteCtrlOn) topics.add(controlTopic());
         for (String t : topics) {
             try { mqtt.subscribe(t, 1); } catch (Throwable e) { ok = false; }
         }
@@ -2340,11 +2311,8 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable ignored) {}
         try { shellExec.shutdownNow(); } catch (Throwable ignored) {}
         try { fileExec.shutdownNow(); } catch (Throwable ignored) {}
-        if (remoteCtrlOn) {
-            remoteCtrlOn = false;
-            publishCtlState(false);
-        }
-        stopGuardService();
+        BackgroundCore.bindUi(null);
+        // 注意：不关闭远控、不停守护服务；连接与远控状态由 BackgroundCore 持久保持
         super.onDestroy();
     }
 }

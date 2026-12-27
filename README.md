@@ -30,6 +30,7 @@
 | 3.0.0 | **去 MQTT**：新增 `relay/relay.py` WebSocket 中继 + `RelayClient`（OkHttp WebSocket）替换 Paho；网页端用 `assets/jp-relay.js` 替换 `mqtt.min.js`；默认走云电脑 `wss://…srv.us/ws`，协议与功能（实时画面、聊天、远控、sh、传文件、广场）保持兼容 |
 | 3.0.1 | **TAIH 联动增强**：`MainActivity` 改 `singleTop`，镜屏已在运行时经 `onNewIntent` 也能收到 `auto_remote`；收到 `auto_remote`（含 `from_taih=true`）时 Toast 明确提示远控是否开启/无障碍是否就绪 |
 | 3.1.0 | **远控双通道启动**：点「远控」先弹两个选项——「无障碍启动」走无障碍手势，必要时引导开启并返回自动启动；「ADB / Shizuku 启动」走 Shizuku shell，不依赖无障碍，支持 tap/swipe/key/text/open 与 sh 命令；`ctlstate` 增加 `via` / `a11y` / `ready` 字段 |
+| 3.2.0 | **后台连接守护**：新增 `BackgroundCore` 独立持有 WebSocket 长连接、自动重连、心跳与远控执行，由 `KeepAliveService` 前台服务常驻；切到 DSH Go 等其它 App 或 Activity 被系统回收也不断连，远控状态持久化，回到前台自动同步 |
 
 ## 反向远控（2.11.6+）
 
