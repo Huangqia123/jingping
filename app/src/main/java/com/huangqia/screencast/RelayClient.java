@@ -42,7 +42,7 @@ public class RelayClient {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)   // 长连接，靠 ping 保活
             .writeTimeout(15, TimeUnit.SECONDS)
-            .pingInterval(15, TimeUnit.SECONDS)
+            .pingInterval(8, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build();
 

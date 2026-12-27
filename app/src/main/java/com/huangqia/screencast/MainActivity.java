@@ -1150,11 +1150,7 @@ public class MainActivity extends AppCompatActivity implements BackgroundCore.Ui
     }
 
     private void startGuardService() {
-        try {
-            Intent svc = new Intent(this, KeepAliveService.class);
-            svc.setAction(KeepAliveService.ACTION_START);
-            ContextCompat.startForegroundService(this, svc);
-        } catch (Throwable ignored) {}
+        KeepAliveService.start(this);
     }
 
     private void stopGuardService() {
@@ -2311,8 +2307,10 @@ public class MainActivity extends AppCompatActivity implements BackgroundCore.Ui
         } catch (Throwable ignored) {}
         try { shellExec.shutdownNow(); } catch (Throwable ignored) {}
         try { fileExec.shutdownNow(); } catch (Throwable ignored) {}
+        // 只清理 Activity 自己的聊天连接；远控连接/守护服务由 BackgroundCore + KeepAliveService 独立持有
+        try { if (mqtt != null) mqtt.disconnect(); } catch (Throwable ignored) {}
+        try { mqttExec.shutdownNow(); } catch (Throwable ignored) {}
         BackgroundCore.bindUi(null);
-        // 注意：不关闭远控、不停守护服务；连接与远控状态由 BackgroundCore 持久保持
         super.onDestroy();
     }
 }

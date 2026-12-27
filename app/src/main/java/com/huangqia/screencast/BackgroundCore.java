@@ -4,11 +4,14 @@ import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.hardware.display.DisplayManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.view.Display;
 
 import org.json.JSONObject;
@@ -35,6 +38,7 @@ public final class BackgroundCore implements RelayClient.Callback {
         void onCoreControlDone(String suffix);
     }
 
+    private static final String TAG = "MirrorCore";
     private static final String PREF = "camlink";
     private static final String KEY_ON = "remote_on";
     private static final String KEY_CHANNEL = "remote_channel";
@@ -56,7 +60,15 @@ public final class BackgroundCore implements RelayClient.Callback {
     private volatile String remoteChannel = "accessibility";
     private volatile String subscribedRoom = "";
     private volatile long lastStateAt = 0L;
+    private volatile long lastPublishOkAt = 0L;
+    private volatile boolean reconnectRequested = false;
+    private volatile boolean whitelisted = false;
     private volatile WeakReference<UiCallback> uiRef;
+    private final ConnectivityManager.NetworkCallback networkCallback =
+            new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) { reconnectRequested = true; }
+                @Override public void onLost(Network network) { reconnectRequested = true; }
+            };
 
     private BackgroundCore(Context c) {
         this.app = c.getApplicationContext();
@@ -92,12 +104,37 @@ public final class BackgroundCore implements RelayClient.Callback {
     public synchronized void start() {
         if (running) return;
         running = true;
+        applyPowerWhitelist();
+        try {
+            ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.registerDefaultNetworkCallback(networkCallback);
+        } catch (Throwable e) { Log.w(TAG, "network callback failed", e); }
         try { netExec.execute(new Runnable() { @Override public void run() { runLoop(); } }); } catch (Throwable ignored) {}
+    }
+
+    /** ADB/Shizuku 可用时顺手把镜屏加入 Doze 白名单，降低国产 ROM 后台冻结概率；失败不影响功能。 */
+    private void applyPowerWhitelist() {
+        if (whitelisted) return;
+        whitelisted = true;
+        try {
+            shellExec.execute(new Runnable() { @Override public void run() {
+                try {
+                    String pkg = app.getPackageName();
+                    ShizukuShell.run("dumpsys deviceidle whitelist +" + pkg
+                            + " >/dev/null 2>&1; cmd appops set " + pkg
+                            + " RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1", 5000L);
+                } catch (Throwable ignored) {}
+            } });
+        } catch (Throwable ignored) {}
     }
 
     /** 由前台服务 onDestroy 调用。 */
     public synchronized void stop() {
         running = false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(networkCallback);
+        } catch (Throwable ignored) {}
         RelayClient c = client;
         client = null;
         if (c != null) { try { c.disconnect(); } catch (Throwable ignored) {} }
@@ -144,15 +181,27 @@ public final class BackgroundCore implements RelayClient.Callback {
             j.put("bg", true);
             j.put("room", rk);
             j.put("t", System.currentTimeMillis());
-            c.publish("dbt/ctlstate/" + rk, j.toString(), false);
-            lastStateAt = SystemClock.elapsedRealtime();
+            boolean queued = c.publish("dbt/ctlstate/" + rk, j.toString(), false);
+            long now = SystemClock.elapsedRealtime();
+            lastStateAt = now;
+            if (queued) lastPublishOkAt = now;
         } catch (Throwable ignored) {}
     }
 
     private void runLoop() {
+        int failCount = 0;
         while (running) {
             RelayClient c = client;
+            boolean connected = false;
             try {
+                if (reconnectRequested) {
+                    reconnectRequested = false;
+                    if (c != null) { try { c.disconnect(); } catch (Throwable ignored) {} }
+                    client = null;
+                    c = null;
+                    subscribedRoom = "";
+                    lastPublishOkAt = 0L;
+                }
                 if (c == null || !c.isConnected()) {
                     subscribedRoom = "";
                     if (c != null) { try { c.disconnect(); } catch (Throwable ignored) {} }
@@ -162,11 +211,21 @@ public final class BackgroundCore implements RelayClient.Callback {
                     client = rc;
                     try {
                         rc.connect(10000L);
+                        if (rc.isConnected()) {
+                            failCount = 0;
+                            connected = true;
+                            lastPublishOkAt = SystemClock.elapsedRealtime();
+                        } else {
+                            failCount++;
+                        }
                     } catch (Throwable e) {
+                        failCount++;
+                        Log.w(TAG, "relay connect failed: " + e.getMessage());
                         if (client == rc) client = null;
                         try { rc.disconnect(); } catch (Throwable ignored) {}
                     }
                 } else {
+                    connected = true;
                     String rk = roomKey();
                     if (!rk.equals(subscribedRoom)) {
                         String old = subscribedRoom;
@@ -179,18 +238,29 @@ public final class BackgroundCore implements RelayClient.Callback {
                     } else if (SystemClock.elapsedRealtime() - lastStateAt >= 1800L) {
                         publishState(remoteOn);
                     }
+                    // 15 秒没有任何成功发布：认为连接半死，主动断开重连
+                    if (lastPublishOkAt > 0L
+                            && SystemClock.elapsedRealtime() - lastPublishOkAt > 15000L) {
+                        Log.w(TAG, "publish watchdog timeout, reconnecting");
+                        reconnectRequested = true;
+                    }
                 }
-            } catch (Throwable ignored) {}
-            try { Thread.sleep(700L); } catch (InterruptedException e) { break; }
+            } catch (Throwable e) {
+                Log.w(TAG, "loop error: " + e.getMessage());
+            }
+            long wait = connected ? 500L : Math.min(5000L, 700L * (1L + Math.min(6, failCount)));
+            try { Thread.sleep(wait); } catch (InterruptedException e) { break; }
         }
     }
 
     @Override public void onOpen(boolean reconnect, String url) {
         subscribedRoom = "";
+        lastPublishOkAt = SystemClock.elapsedRealtime();
+        reconnectRequested = false;
     }
 
     @Override public void onClosed(String why) {
-        // runLoop 会在 700ms 内发现 isConnected=false 并重连
+        // runLoop 会在 500ms 内发现 isConnected=false 并重连
     }
 
     @Override public void onMessage(String topic, String payload) {
