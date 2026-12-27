@@ -54,6 +54,20 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/btn_pip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:paddingLeft="8dp"
+            android:paddingRight="8dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:background="#12324f"
+            android:text="悬浮"
+            android:textColor="#7cc4ff"
+            android:textSize="12sp" />
+
+        <TextView
             android:id="@+id/btn_tts"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

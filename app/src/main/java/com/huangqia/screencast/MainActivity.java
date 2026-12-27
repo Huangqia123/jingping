@@ -228,6 +228,13 @@ public class MainActivity extends AppCompatActivity implements BackgroundCore.Ui
         findViewById(R.id.btn_gh).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { ghPanel.show(); }
         });
+        findViewById(R.id.btn_pip).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (!enterPipIfPossible()) {
+                    Toast.makeText(MainActivity.this, "当前系统不支持画中画悬浮窗", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
         try {
             android.widget.TextView title = (android.widget.TextView) ((android.view.ViewGroup)
                     findViewById(R.id.btn_gh).getParent()).getChildAt(1);
@@ -1165,11 +1172,11 @@ public class MainActivity extends AppCompatActivity implements BackgroundCore.Ui
         } catch (Throwable ignored) {}
     }
 
-    private void enterPipIfPossible() {
-        if (Build.VERSION.SDK_INT < 26 || isInPictureInPictureMode()) return;
+    private boolean enterPipIfPossible() {
+        if (Build.VERSION.SDK_INT < 26 || isInPictureInPictureMode()) return false;
         try {
-            enterPictureInPictureMode(buildPipParams());
-        } catch (Throwable ignored) {}
+            return enterPictureInPictureMode(buildPipParams());
+        } catch (Throwable ignored) { return false; }
     }
 
     @Override protected void onUserLeaveHint() {

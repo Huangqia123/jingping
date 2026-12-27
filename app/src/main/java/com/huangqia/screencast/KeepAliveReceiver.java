@@ -25,6 +25,8 @@ public class KeepAliveReceiver extends BroadcastReceiver {
             if (!KeepAliveService.isRunning()) {
                 Log.i(TAG, "watchdog restarting KeepAliveService");
                 KeepAliveService.start(app);
+            } else {
+                BackgroundCore.ensureRunning(app);
             }
             // 无论服务是否已在运行，都续上下一枪，避免服务启动失败后看门狗断档
             scheduleNext(app);

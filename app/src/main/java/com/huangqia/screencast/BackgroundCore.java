@@ -48,7 +48,7 @@ public final class BackgroundCore implements RelayClient.Callback {
     private static BackgroundCore instance;
 
     private final Context app;
-    private final ExecutorService netExec = Executors.newSingleThreadExecutor();
+    private volatile ExecutorService netExec = Executors.newSingleThreadExecutor();
     private final ExecutorService shellExec = Executors.newCachedThreadPool();
     private final ExecutorService fileExec = Executors.newSingleThreadExecutor();
     private final Set<String> ctrlIds = Collections.synchronizedSet(new LinkedHashSet<String>());
@@ -63,6 +63,7 @@ public final class BackgroundCore implements RelayClient.Callback {
     private volatile long lastPublishOkAt = 0L;
     private volatile boolean reconnectRequested = false;
     private volatile boolean whitelisted = false;
+    private volatile Thread loopThread;
     private volatile WeakReference<UiCallback> uiRef;
     private final ConnectivityManager.NetworkCallback networkCallback =
             new ConnectivityManager.NetworkCallback() {
@@ -98,6 +99,27 @@ public final class BackgroundCore implements RelayClient.Callback {
     public boolean isConnected() {
         RelayClient c = client;
         return c != null && c.isConnected();
+    }
+
+    public static void ensureRunning(Context c) {
+        if (c == null) return;
+        BackgroundCore b = get(c);
+        if (!b.running) { b.start(); return; }
+        Thread t = b.loopThread;
+        if (t == null || !t.isAlive()) b.restartLoop();
+    }
+
+    private synchronized void restartLoop() {
+        if (!running) { start(); return; }
+        RelayClient old = client;
+        client = null;
+        if (old != null) { try { old.disconnect(); } catch (Throwable ignored) {} }
+        ExecutorService oldExec = netExec;
+        if (oldExec != null) { try { oldExec.shutdownNow(); } catch (Throwable ignored) {} }
+        netExec = Executors.newSingleThreadExecutor();
+        subscribedRoom = "";
+        lastPublishOkAt = 0L;
+        try { netExec.execute(new Runnable() { @Override public void run() { runLoop(); } }); } catch (Throwable ignored) {}
     }
 
     /** 由前台服务调用：启动连接循环（幂等）。 */
@@ -138,7 +160,7 @@ public final class BackgroundCore implements RelayClient.Callback {
         RelayClient c = client;
         client = null;
         if (c != null) { try { c.disconnect(); } catch (Throwable ignored) {} }
-        if (!netExec.isShutdown()) netExec.shutdownNow();
+        try { if (netExec != null && !netExec.isShutdown()) netExec.shutdownNow(); } catch (Throwable ignored) {}
         if (!shellExec.isShutdown()) shellExec.shutdownNow();
         if (!fileExec.isShutdown()) fileExec.shutdownNow();
         synchronized (BackgroundCore.class) {
@@ -189,7 +211,9 @@ public final class BackgroundCore implements RelayClient.Callback {
     }
 
     private void runLoop() {
+        loopThread = Thread.currentThread();
         int failCount = 0;
+        try {
         while (running) {
             RelayClient c = client;
             boolean connected = false;
@@ -250,6 +274,9 @@ public final class BackgroundCore implements RelayClient.Callback {
             }
             long wait = connected ? 500L : Math.min(5000L, 700L * (1L + Math.min(6, failCount)));
             try { Thread.sleep(wait); } catch (InterruptedException e) { break; }
+        }
+        } finally {
+            if (loopThread == Thread.currentThread()) loopThread = null;
         }
     }
 

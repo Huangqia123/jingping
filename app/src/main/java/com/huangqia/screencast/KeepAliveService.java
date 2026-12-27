@@ -97,7 +97,7 @@ public class KeepAliveService extends Service {
         }
         // 第一件事：变成真正的前台服务（失败也不能让服务裸奔）
         startForegroundWithNotification();
-        BackgroundCore.get(getApplicationContext()).start();
+        BackgroundCore.ensureRunning(getApplicationContext());
         acquireWakeLock();
         acquireWifiLock();
         scheduleWatchdog();
