@@ -89,6 +89,10 @@ public class MainActivity extends AppCompatActivity {
     private TextView btnCtrl;
     private TextView btnAdb;
     private volatile boolean remoteCtrlOn = false;
+    /** 远控通道：accessibility=无障碍手势；adb=Shizuku ADB shell（不依赖无障碍） */
+    private volatile String remoteChannel = "accessibility";
+    private volatile boolean pendingAdbStart = false;
+    private volatile boolean pendingA11yStart = false;
     // 每条 shell 命令独立线程：单条卡死也不会堵死后续 MQTT shell 指令
     private final ExecutorService shellExec = Executors.newCachedThreadPool();
     private final ExecutorService fileExec = Executors.newSingleThreadExecutor();
@@ -127,11 +131,17 @@ public class MainActivity extends AppCompatActivity {
                     ui.post(new Runnable() {
                         @Override public void run() {
                             refreshAdbButton();
+                            boolean ok = grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED;
                             if (requestCode == REQ_SHIZUKU) {
-                                boolean ok = grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED;
                                 Toast.makeText(MainActivity.this,
-                                        ok ? "Shizuku 已授权，网页端可用 sh 执行安卓 Shell" : "Shizuku 授权被拒绝",
+                                        ok ? "Shizuku 已授权，ADB 控制通道就绪" : "Shizuku 授权被拒绝",
                                         Toast.LENGTH_LONG).show();
+                            }
+                            if (ok && pendingAdbStart && !remoteCtrlOn) {
+                                pendingAdbStart = false;
+                                setRemoteControl(true, "adb", true);
+                            } else if (!ok && requestCode == REQ_SHIZUKU) {
+                                pendingAdbStart = false;
                             }
                             if (remoteCtrlOn) publishCtlState(true);
                         }
@@ -147,7 +157,10 @@ public class MainActivity extends AppCompatActivity {
     private final rikka.shizuku.Shizuku.OnBinderDeadListener shizukuBinderDead =
             new rikka.shizuku.Shizuku.OnBinderDeadListener() {
                 @Override public void onBinderDead() {
-                    ui.post(new Runnable() { @Override public void run() { refreshAdbButton(); } });
+                    ui.post(new Runnable() { @Override public void run() {
+                        refreshAdbButton();
+                        if (remoteCtrlOn) publishCtlState(true);
+                    } });
                 }
             };
 
@@ -403,14 +416,19 @@ public class MainActivity extends AppCompatActivity {
                             Toast.LENGTH_SHORT).show();
                     return;
                 }
-                if (isAccessibilityEnabled()) {
-                    setRemoteControl(true, false);
+                if (RemoteControlService.isReady()) {
+                    setRemoteControl(true, "accessibility", false);
                     Toast.makeText(MainActivity.this,
-                            "收到联动启动：镜屏远控已自动开启",
+                            "收到联动启动：镜屏远控已通过无障碍开启",
+                            Toast.LENGTH_SHORT).show();
+                } else if (ShizukuShell.isAuthorized()) {
+                    setRemoteControl(true, "adb", false);
+                    Toast.makeText(MainActivity.this,
+                            "收到联动启动：镜屏远控已通过 ADB 开启",
                             Toast.LENGTH_SHORT).show();
                 } else {
                     Toast.makeText(MainActivity.this,
-                            "收到联动启动，但镜屏无障碍服务未开启：请先开启无障碍，再点一次「镜屏」",
+                            "收到联动启动，但无障碍未连接且 Shizuku ADB 未授权：请打开镜屏手动选择启动方式",
                             Toast.LENGTH_LONG).show();
                 }
             }
@@ -911,8 +929,24 @@ public class MainActivity extends AppCompatActivity {
 
     private void refreshCtrlButton() {
         if (btnCtrl == null) return;
-        btnCtrl.setText(remoteCtrlOn ? "远控中" : "远控");
-        btnCtrl.setTextColor(remoteCtrlOn ? Color.parseColor("#ff5252") : Color.parseColor("#8b98a8"));
+        if (remoteCtrlOn) {
+            btnCtrl.setText("adb".equals(remoteChannel) ? "远控中·ADB" : "远控中·无障碍");
+            btnCtrl.setTextColor(Color.parseColor("#ff5252"));
+        } else {
+            btnCtrl.setText("远控");
+            btnCtrl.setTextColor(Color.parseColor("#8b98a8"));
+        }
+    }
+
+    /** 当前启动方式对应的控制通道是否真的就绪 */
+    private boolean isRemoteChannelReady() {
+        if ("adb".equals(remoteChannel)) return ShizukuShell.isAuthorized();
+        return RemoteControlService.isReady();
+    }
+
+    private boolean isRemoteChannelReady(String channel) {
+        if ("adb".equals(channel)) return ShizukuShell.isAuthorized();
+        return RemoteControlService.isReady();
     }
 
     private void refreshAdbButton() {
@@ -983,6 +1017,22 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private int[] screenSizePx() {
+        try {
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            android.view.WindowManager wm =
+                    (android.view.WindowManager) getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null && wm.getDefaultDisplay() != null) {
+                wm.getDefaultDisplay().getRealMetrics(dm);
+                if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                    return new int[]{dm.widthPixels, dm.heightPixels};
+                }
+            }
+        } catch (Throwable ignored) {}
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        return new int[]{dm.widthPixels, dm.heightPixels};
+    }
+
     private boolean isLockedNow() {
         try {
             android.app.KeyguardManager km =
@@ -998,39 +1048,97 @@ public class MainActivity extends AppCompatActivity {
             setRemoteControl(false, true);
             return;
         }
-        if (!isAccessibilityEnabled()) {
-            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                    .setTitle("先开启无障碍服务")
-                    .setMessage("远控需要通过系统「无障碍」执行点击、滑动和输入。\n\n下一步：在列表找到「镜屏」并打开，然后回到这里再点「远控」。")
-                    .setPositiveButton("去设置", new DialogInterface.OnClickListener() {
-                        @Override public void onClick(DialogInterface d, int w) {
-                            try {
-                                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                            } catch (Throwable t) {
-                                Toast.makeText(MainActivity.this, "打不开设置，请手动到 系统设置 → 无障碍", Toast.LENGTH_LONG).show();
-                            }
-                        }
-                    })
-                    .setNegativeButton("取消", null)
-                    .show();
-            return;
-        }
+        pendingA11yStart = false;
+        pendingAdbStart = false;
+        final String[] options = new String[]{"无障碍启动", "ADB / Shizuku 启动"};
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("开启远程操控？")
-                .setMessage("房间 " + roomKey() + " 里的对方（真人或 AI Agent）可以：点击、滑动、返回/主页、输入文字。"
-                        + (ShizukuShell.isAuthorized() ? "\n\nShizuku ADB 已授权：对方还可以执行 sh 安卓 Shell 命令。" : "")
-                        + "\n\n你可以随时再点一次「远控中」立即关闭；换房间或改口令也会自动关闭。")
-                .setPositiveButton("开启", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
-                        if (!isAccessibilityEnabled()) {
-                            Toast.makeText(MainActivity.this, "无障碍服务还没开", Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        setRemoteControl(true, true);
+                .setTitle("选择远控启动方式")
+                .setItems(options, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) startRemoteViaAccessibility();
+                        else startRemoteViaAdb();
                     }
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /** 选项一：走系统无障碍服务（手势/节点输入） */
+    private void startRemoteViaAccessibility() {
+        if (RemoteControlService.isReady()) {
+            setRemoteControl(true, "accessibility", true);
+            return;
+        }
+        pendingA11yStart = true;
+        String hint = isAccessibilityEnabled()
+                ? "系统里已勾选镜屏，但无障碍服务还没连上（可能被系统冻结或需要重启）。\n\n请点「去无障碍设置」把「镜屏」关掉再打开，返回镜屏后会自动启动远控。"
+                : "远控需要通过系统「无障碍」执行点击、滑动和输入。\n\n请点「去无障碍设置」，在列表找到「镜屏」并打开，返回镜屏后会自动启动远控。";
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("无障碍服务未就绪")
+                .setMessage(hint)
+                .setPositiveButton("去无障碍设置", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                        } catch (Throwable t) {
+                            pendingA11yStart = false;
+                            Toast.makeText(MainActivity.this, "打不开设置，请手动到 系统设置 → 无障碍", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                })
+                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { pendingA11yStart = false; }
+                })
+                .show();
+    }
+
+    /** 选项二：走 Shizuku 借的 ADB shell（不依赖无障碍服务） */
+    private void startRemoteViaAdb() {
+        if (ShizukuShell.isAuthorized()) {
+            setRemoteControl(true, "adb", true);
+            return;
+        }
+        if (ShizukuShell.isBinderAlive()) {
+            pendingAdbStart = true;
+            ShizukuShell.requestPermission(REQ_SHIZUKU);
+            Toast.makeText(this, "请在 Shizuku 弹窗里允许「镜屏」", Toast.LENGTH_LONG).show();
+            return;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Shizuku 未运行")
+                .setMessage("ADB 启动方式通过 Shizuku 借一条 ADB shell 通道（UID 2000），不依赖无障碍服务。\n\n"
+                        + "1. 打开 Shizuku\n"
+                        + "2. 通过无线调试或 ADB 启动 Shizuku\n"
+                        + "3. 回到镜屏再点「远控」→「ADB / Shizuku 启动」")
+                .setPositiveButton("打开 Shizuku", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        try {
+                            Intent it = getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+                            if (it == null) {
+                                Toast.makeText(MainActivity.this, "没装 Shizuku，先安装 Shizuku 再回来", Toast.LENGTH_LONG).show();
+                            } else {
+                                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                startActivity(it);
+                            }
+                        } catch (Throwable t) {
+                            Toast.makeText(MainActivity.this, "打不开 Shizuku，请手动打开", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (pendingA11yStart && !remoteCtrlOn && RemoteControlService.isReady()) {
+            pendingA11yStart = false;
+            setRemoteControl(true, "accessibility", true);
+        }
+        if (pendingAdbStart && !remoteCtrlOn && ShizukuShell.isAuthorized()) {
+            pendingAdbStart = false;
+            setRemoteControl(true, "adb", true);
+        }
     }
 
     private void startGuardService() {
@@ -1050,6 +1158,21 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void setRemoteControl(final boolean on, boolean announce) {
+        setRemoteControl(on, remoteChannel, announce);
+    }
+
+    private void setRemoteControl(final boolean on, String channel, boolean announce) {
+        if (on) {
+            if (channel == null || channel.isEmpty()) channel = "accessibility";
+            if (!"adb".equals(channel)) channel = "accessibility";
+            if (!isRemoteChannelReady(channel)) {
+                Toast.makeText(this, "adb".equals(channel)
+                        ? "Shizuku ADB 未授权，无法通过 ADB 启动"
+                        : "无障碍服务未就绪，无法通过无障碍启动", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            remoteChannel = channel;
+        }
         if (remoteCtrlOn == on) {
             refreshCtrlButton();
             if (on) {
@@ -1059,6 +1182,8 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         remoteCtrlOn = on;
+        pendingAdbStart = false;
+        pendingA11yStart = false;
         refreshCtrlButton();
         if (on) startGuardService(); else stopGuardService();
         final String rk = roomKey();
@@ -1077,13 +1202,15 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         if (announce) {
-            Toast.makeText(this, on ? "远控已开启：仅当前房间，可随时再点关闭" : "远控已关闭", Toast.LENGTH_SHORT).show();
+            String how = "adb".equals(remoteChannel) ? "ADB" : "无障碍";
+            Toast.makeText(this, on ? "远控已开启（" + how + "）：仅当前房间，可随时再点关闭" : "远控已关闭", Toast.LENGTH_SHORT).show();
         }
     }
 
     private void publishCtlState(final boolean on) {
         final String rk = roomKey();
         final String stTopic = "dbt/ctlstate/" + rk;
+        final String via = remoteChannel;
         mqttExec.execute(new Runnable() {
             @Override public void run() {
                 try {
@@ -1091,8 +1218,15 @@ public class MainActivity extends AppCompatActivity {
                     JSONObject j = new JSONObject();
                     j.put("s", "ctlstate");
                     j.put("on", on);
-                    j.put("acc", RemoteControlService.isReady());
-                    j.put("sh", ShizukuShell.isAuthorized());
+                    // acc 对旧网页/Agent 表示“远控通道已就绪”；a11y 才是无障碍服务真实状态
+                    boolean a11y = RemoteControlService.isReady();
+                    boolean sh = ShizukuShell.isAuthorized();
+                    boolean ready = "adb".equals(via) ? sh : a11y;
+                    j.put("acc", a11y || (on && "adb".equals(via) && sh));
+                    j.put("a11y", a11y);
+                    j.put("sh", sh);
+                    j.put("via", on ? via : "");
+                    j.put("ready", on && ready);
                     j.put("room", rk);
                     j.put("t", System.currentTimeMillis());
                     mqtt.publish(stTopic, j.toString(), false);
@@ -1221,8 +1355,13 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (!remoteCtrlOn) return;
-        if (!RemoteControlService.isReady()) {
+        final boolean adbMode = "adb".equals(remoteChannel);
+        if (!adbMode && !RemoteControlService.isReady()) {
             publishCtlAck(id, a, false, "无障碍服务未开启", mode);
+            return;
+        }
+        if (adbMode && !ShizukuShell.isAuthorized()) {
+            publishCtlAck(id, a, false, "Shizuku ADB 未运行或未授权", mode);
             return;
         }
         if ("sh".equals(a) || "shell".equals(a) || "exec".equals(a)) {
@@ -1258,6 +1397,41 @@ public class MainActivity extends AppCompatActivity {
                     }
                     String why = r.ok ? null : (r.why.isEmpty() ? "shell 执行失败" : r.why);
                     publishCtlAckFull(fid, fa, r.ok, why, fmode, r.out, r.exitCode);
+                }
+            });
+            return;
+        }
+        if (adbMode) {
+            if (isLockedNow()) {
+                publishCtlAck(id, a, false, "设备已锁屏，无法执行远控操作", mode);
+                return;
+            }
+            int[] sz = screenSizePx();
+            final AdbControl.Cmd cmd = AdbControl.build(o, sz[0], sz[1], getPackageName());
+            if (cmd.err != null) {
+                publishCtlAck(id, a, false, cmd.err, mode);
+                return;
+            }
+            final String fid = id;
+            final String fa = a;
+            final String fmode = mode;
+            shellExec.execute(new Runnable() {
+                @Override public void run() {
+                    final ShizukuShell.Result r = ShizukuShell.run(cmd.sh, 12000);
+                    if (r.ok) {
+                        ctrlRxCount++;
+                        ui.post(new Runnable() {
+                            @Override public void run() {
+                                if (rxLine != null) {
+                                    rxLine.setText("收到 " + rxCount + " 条 · 远控 " + ctrlRxCount
+                                            + " 次 · " + ("agent".equals(fmode) ? "AI Agent" : "真人")
+                                            + " · " + fa);
+                                }
+                            }
+                        });
+                    }
+                    String why = r.ok ? null : (r.why.isEmpty() ? "ADB 指令执行失败" : r.why);
+                    publishCtlAck(fid, fa, r.ok, why, fmode);
                 }
             });
             return;
