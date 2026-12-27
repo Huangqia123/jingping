@@ -1,6 +1,8 @@
 package com.huangqia.screencast;
 
 import android.app.AlertDialog;
+import android.app.PictureInPictureParams;
+import android.content.res.Configuration;
 import android.content.DialogInterface;
 
 import android.app.Activity;
@@ -21,6 +23,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Base64;
+import android.util.Rational;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -62,6 +65,9 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity implements BackgroundCore.UiCallback {
 
     private GhPanel ghPanel;
+    private FrameLayout pipRoot;
+    private TextView pipStatus;
+    private int[] pipSavedVis;
     private android.speech.tts.TextToSpeech tts;
     private boolean ttsReady = false;
     private boolean autoRead = true;
@@ -191,7 +197,18 @@ public class MainActivity extends AppCompatActivity implements BackgroundCore.Ui
         scanTts = (TextView) findViewById(R.id.btn_tts);
         initTts();
 
-        final android.view.ViewGroup rootView = findViewById(R.id.root);
+        final ViewGroup rootView = findViewById(R.id.root);
+        pipRoot = (FrameLayout) rootView;
+        pipStatus = new TextView(this);
+        pipStatus.setText("镜屏\n连接守护中");
+        pipStatus.setTextColor(0xFFE6EDF3);
+        pipStatus.setTextSize(16f);
+        pipStatus.setGravity(Gravity.CENTER);
+        pipStatus.setBackgroundColor(0xFF0B0D10);
+        pipStatus.setVisibility(View.GONE);
+        pipRoot.addView(pipStatus, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setupPictureInPicture();
         ghPanel = new GhPanel(this, rootView);
         findViewById(R.id.btn_menu).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { ghPanel.show(); }
@@ -1131,8 +1148,65 @@ public class MainActivity extends AppCompatActivity implements BackgroundCore.Ui
                 .show();
     }
 
+    private PictureInPictureParams buildPipParams() {
+        PictureInPictureParams.Builder b = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(1, 1));
+        if (Build.VERSION.SDK_INT >= 31) {
+            b.setAutoEnterEnabled(true);
+            b.setSeamlessResizeEnabled(true);
+        }
+        return b.build();
+    }
+
+    private void setupPictureInPicture() {
+        if (Build.VERSION.SDK_INT < 26) return;
+        try {
+            setPictureInPictureParams(buildPipParams());
+        } catch (Throwable ignored) {}
+    }
+
+    private void enterPipIfPossible() {
+        if (Build.VERSION.SDK_INT < 26 || isInPictureInPictureMode()) return;
+        try {
+            enterPictureInPictureMode(buildPipParams());
+        } catch (Throwable ignored) {}
+    }
+
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // Android 12+ 由 autoEnterEnabled 自动进入；旧版本在这里手动进入悬浮窗
+        if (Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31) enterPipIfPossible();
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration cfg) {
+        super.onPictureInPictureModeChanged(inPip, cfg);
+        if (pipRoot == null || pipStatus == null) return;
+        int n = pipRoot.getChildCount();
+        if (inPip) {
+            if (pipSavedVis == null) {
+                pipSavedVis = new int[n];
+                for (int i = 0; i < n; i++) pipSavedVis[i] = pipRoot.getChildAt(i).getVisibility();
+            }
+            for (int i = 0; i < n; i++) {
+                View child = pipRoot.getChildAt(i);
+                if (child != pipStatus) child.setVisibility(View.GONE);
+            }
+            pipStatus.setVisibility(View.VISIBLE);
+            BackgroundCore core = BackgroundCore.get(getApplicationContext());
+            pipStatus.setText(core.isRemoteOn() ? "镜屏\n远控在线" : "镜屏\n连接守护中");
+        } else {
+            pipStatus.setVisibility(View.GONE);
+            if (pipSavedVis != null) {
+                for (int i = 0; i < n && i < pipSavedVis.length; i++)
+                    pipRoot.getChildAt(i).setVisibility(pipSavedVis[i]);
+                pipSavedVis = null;
+            }
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        setupPictureInPicture();
         BackgroundCore.bindUi(this);
         BackgroundCore core = BackgroundCore.get(getApplicationContext());
         remoteCtrlOn = core.isRemoteOn();
